@@ -1,0 +1,3 @@
+laz-perf 0.0.7, https://github.com/hobuinc/laz-perf
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Change: an ES module export was appended to laz-perf.mjs.

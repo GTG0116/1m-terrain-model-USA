@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>One Meter: USGS terrain viewer</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2329352f'/%3E%3Cg fill='none' stroke='%23e9b384' stroke-width='2'%3E%3Cpath d='M4 23c5-9 8-3 12-8s6-9 12-7'/%3E%3Cpath d='M4 28c6-8 9-2 13-7s6-7 11-6'/%3E%3Cpath d='M4 17c4-8 7-4 10-8s4-5 7-6'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js","maplibre-gl":"./vendor/maplibre-gl.mjs"}}</script>
+</head>
+<body>
+<main id="view2d">
+  <div id="map" aria-label="Terrain map"></div>
+
+  <aside id="panel" aria-label="Map controls">
+    <header><h1>One Meter</h1><p>USGS 3DEP terrain</p></header>
+
+    <div id="search" role="search">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4.5 4.5"/></svg>
+      <input id="q" type="search" placeholder="Place, address or lat, lng" autocomplete="off" spellcheck="false" aria-label="Search for a place" aria-controls="results">
+      <ul id="results" role="listbox" hidden></ul>
+    </div>
+
+    <section>
+      <h2>Surface</h2>
+      <div class="seg" id="mode" role="radiogroup" aria-label="Surface">
+        <button role="radio" data-v="relief" aria-checked="true">Relief</button>
+        <button role="radio" data-v="elevation" aria-checked="false">Elevation</button>
+        <button role="radio" data-v="slope" aria-checked="false">Slope</button>
+        <button role="radio" data-v="imagery" aria-checked="false">Imagery</button>
+      </div>
+      <div id="legend" hidden><canvas width="256" height="10"></canvas><div><span></span><span></span><span></span></div></div>
+    </section>
+
+    <section id="light">
+      <h2>Light</h2>
+      <div class="lightrow">
+        <div id="dial" role="slider" tabindex="0" aria-label="Sun direction" aria-valuemin="0" aria-valuemax="359"><i></i><b>N</b></div>
+        <div class="sliders">
+          <label>Sun height <output id="altO"></output><input id="alt" type="range" min="10" max="80" value="42"></label>
+          <label>Shading <output id="exO"></output><input id="ex" type="range" min="0" max="100" value="55"></label>
+        </div>
+      </div>
+      <label class="tog"><span>Light from several directions</span><input type="checkbox" id="multi"></label>
+    </section>
+
+    <section>
+      <h2>Overlays</h2>
+      <label class="tog"><span>Contour lines</span><input type="checkbox" id="contours"></label>
+      <label class="tog"><span>Roads and names</span><input type="checkbox" id="labels" checked></label>
+      <label class="tog"><span>Where 1 m data exists</span><input type="checkbox" id="coverage"></label>
+    </section>
+
+    <section id="here" aria-live="polite">
+      <h2>At this point <button id="units" class="txt" title="Switch units">feet</button></h2>
+      <p class="elev" id="elev">–</p>
+      <p id="where" class="dim">Move over the map to read elevation.</p>
+      <dl id="facts" hidden></dl>
+    </section>
+  </aside>
+
+  <div id="tools" role="toolbar" aria-label="Map tools">
+    <button id="zin" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg></button>
+    <button id="zout" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 20 20"><path d="M4 10h12"/></svg></button>
+    <button id="prof" title="Elevation profile" aria-label="Draw an elevation profile"><svg viewBox="0 0 20 20"><path d="M2.5 16.5h15M3 13l4-6 3.5 3.5L14 4l3.5 7"/></svg></button>
+  </div>
+
+  <button id="go3d" class="primary">Explore an area in 3D</button>
+
+  <div id="selbar" hidden>
+    <div><strong id="selarea"></strong><span id="seldim"></span></div>
+    <div class="presets" role="group" aria-label="Area size"><button data-a=".25">¼</button><button data-a="1">1</button><button data-a="2">2</button><button data-a="4">4</button><span>sq mi</span></div>
+    <button id="selcancel">Cancel</button>
+    <button id="selgo" class="primary">Enter 3D</button>
+  </div>
+
+  <div id="profile" hidden>
+    <div class="ph"><strong id="pstat">Click the map to start a line. Double-click to finish.</strong><button id="pclose" aria-label="Close profile">Close</button></div>
+    <canvas id="pcanvas"></canvas>
+  </div>
+  <div id="toast" role="status" hidden></div>
+</main>
+
+<main id="view3d" hidden>
+  <canvas id="gl" tabindex="0" aria-label="3D view"></canvas>
+  <div id="fade"></div>
+
+  <div id="load3d">
+    <h2 id="ltitle">Building the scene</h2>
+    <ul id="lsteps"></ul>
+    <button id="lback">Back to map</button>
+  </div>
+
+  <div id="hud" hidden>
+    <div id="topbar">
+      <button id="exit3d"><svg viewBox="0 0 20 20"><path d="M12 4 6 10l6 6"/></svg>Map</button>
+      <div class="seg" id="nav" role="radiogroup" aria-label="How to move">
+        <button role="radio" data-v="orbit" aria-checked="true">Overview</button>
+        <button role="radio" data-v="fly" aria-checked="false">Fly</button>
+        <button role="radio" data-v="walk" aria-checked="false">Walk</button>
+        <button role="radio" data-v="tour" aria-checked="false">Tour</button>
+      </div>
+      <button id="opts" aria-expanded="false" aria-controls="settings">Scene</button>
+    </div>
+    <div id="settings" hidden>
+      <label>Time of day <output id="todO"></output><input type="range" id="tod" min="4" max="21" step=".05"></label>
+      <label>Month <output id="monO"></output><input type="range" id="mon" min="1" max="12" step="1"></label>
+      <label>Haze <output id="hazeO"></output><input type="range" id="haze" min="0" max="100"></label>
+      <label>Field of view <output id="fovO"></output><input type="range" id="fov" min="35" max="95"></label>
+      <hr>
+      <label class="tog"><span>Trees</span><input type="checkbox" id="sTrees" checked></label>
+      <label class="tog"><span>Buildings</span><input type="checkbox" id="sBuildings" checked></label>
+      <label class="tog"><span>Grass</span><input type="checkbox" id="sGrass" checked></label>
+      <label class="tog"><span>Bare earth only</span><input type="checkbox" id="sBare"></label>
+      <hr>
+      <label class="tog"><span>Highest detail</span><input type="checkbox" id="sHigh" checked></label>
+      <button id="shot">Save a picture</button>
+      <button id="about">What is measured here?</button>
+    </div>
+    <div id="mini"><canvas width="360" height="360" aria-label="Overhead map. Click to jump there."></canvas></div>
+    <div id="read"><strong id="rElev"></strong><span id="rAgl"></span><span id="rPos"></span></div>
+    <div id="hint"></div>
+    <div id="bg" hidden><i></i><span></span></div>
+  </div>
+  <dialog id="prov"><h2>What is measured here</h2><div id="provbody"></div><form method="dialog"><button class="primary">Close</button></form></dialog>
+</main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
