@@ -5,12 +5,14 @@ import { U, noiseTexture } from './scene/shared.js';
 import { Terrain } from './scene/terrain.js';
 import { Forest, Grass } from './scene/flora.js';
 import { Buildings, assemble } from './scene/built.js';
+import { Roads } from './scene/roads.js';
+import { Props } from './scene/props.js';
 import { Sky } from './scene/sky.js';
 import { Nav } from './scene/nav.js';
 import { setSeason, dateLabel } from './scene/season.js';
 
 const $ = id => document.getElementById(id), store = JSON.parse(localStorage.getItem('one-meter-3d') || '{}');
-const O = { tod: 10.2, mon: 7, haze: 38, fov: 62, sTrees: true, sBuildings: true, sGrass: true, sBare: false, sDead: false, sHigh: true, ...store };
+const O = { tod: 10.2, mon: 7, haze: 38, fov: 62, sTrees: true, sBuildings: true, sGrass: true, sRoads: true, sStreet: true, sNames: false, sBare: false, sDead: false, sHigh: true, ...store };
 let R, run = 0, live = null;
 
 function renderer() {
@@ -84,6 +86,7 @@ class World {
         const a = await buf(url('objects')); if (this.dead) return; const n = new DataView(a).getUint32(0, true), head = this.head = JSON.parse(new TextDecoder().decode(new Uint8Array(a, 4, n))), T = new Float32Array(a, 4 + n, head.trees * 10), B = new Float32Array(a, 4 + n + head.trees * 40, head.floats);
         if (head.floats) { const g = await assemble(B); if (this.dead) return; this.blds = new Buildings(this.scene, g, this.meta, this.base); this.nav.roofs = this.blds; this.nav.curve = null; if (this.nav.mode === 'tour') this.nav.path(); }
         await new Promise(r => setTimeout(r, 30)); if (this.dead) return;
+        if (head.street) try { this.roads = new Roads(this.scene, head.street, this.meta, this.T.H, this.base, head.buildings / (this.meta.W * this.meta.H / 1e6) > 250); await new Promise(r => setTimeout(r, 10)); if (this.dead) return; this.props = new Props(this.scene, head.street, this.meta, this.T.H, this.base, this.blds); } catch (e) { console.warn('Streets', e); }
         if (head.trees) { this.forest = new Forest(R, this.scene, this.T.H, T, this.meta); this.can = this.forest.canopy(this.meta); U.tCan.value = this.can; this.forest.force = true; }
         this.vis(); $('deadN').textContent = head.dead ? ` (${head.dead.toLocaleString()})` : ''; this.growT = performance.now(); this.objDone = true; if (head.notes.length) console.info(head.notes);
       }),
@@ -91,7 +94,7 @@ class World {
     ]);
     $('bg').hidden = true; if (!this.dead) this.src = await this.ctx.j(url('sources')).catch(() => ({}));
   }
-  vis() { const bare = O.sBare; if (this.blds) this.blds.visible = O.sBuildings && !bare; this.nav.roofs = O.sBuildings && !bare ? this.blds : null; if (this.grass) this.grass.on = O.sGrass && !bare; this.treesOn = O.sTrees && !bare; this.T.uBare.value = this.treesOn ? 0 : 1; if (this.forest) { this.forest.force = true; this.forest.marks.visible = this.treesOn && O.sDead; this.forest.marks.material.size = 8 * Math.min(devicePixelRatio, 2); } this.dirty = true; }
+  vis() { const bare = O.sBare; if (this.blds) this.blds.visible = O.sBuildings && !bare; this.nav.roofs = O.sBuildings && !bare ? this.blds : null; if (this.grass) this.grass.on = O.sGrass && !bare; if (this.roads) this.roads.visible = O.sRoads && !bare; if (this.props) this.props.visible = O.sStreet && !bare; this.treesOn = O.sTrees && !bare; this.T.uBare.value = this.treesOn ? 0 : 1; if (this.forest) { this.forest.force = true; this.forest.marks.visible = this.treesOn && O.sDead; this.forest.marks.material.size = 8 * Math.min(devicePixelRatio, 2); } this.dirty = true; }
 
   frame(t) {
     if (this.dead) return; const raw = t - this.clock, dt = Math.min(.1, Math.max(.0001, raw / 1000)); this.clock = t; if (innerWidth !== this.lw || innerHeight !== this.lh) { this.lw = innerWidth; this.lh = innerHeight; this.size(); }
@@ -101,7 +104,7 @@ class World {
     this.T.update(c); this.forest?.update(p, agl, this.treesOn); if (this.grass) this.grass.mesh.visible = this.grass.on && agl < 45; this.sky.view(c);
     const S = agl < 40 ? 130 : Math.min(1500, Math.max(130, agl * 2.2)), sz = [130, 220, 380, 650, 1050, 1500].find(v => v >= S - 1), f = c.getWorldDirection(new THREE.Vector3()), at = p.clone().addScaledVector(f.setY(0).normalize(), sz * .62); at.y = this.T.H.at(at.x, at.z);
     if (this.dirty || at.distanceTo(this.shAt) > sz * .035 || sz !== this.sz) { this.sz = sz; this.shAt.copy(at); this.sky.follow(at, sz); this.forest?.uSh.value.set(at.x, at.z, sz * 1.5); R.shadowMap.needsUpdate = true; this.dirty = false; }
-    this.draw(); this.adapt(raw); if (!(this.fc = (this.fc || 0) + 1 & 7)) this.readout(p, g, agl); if (!(this.fc & 1)) this.mini();
+    this.draw(); this.props?.tags(c, $('tags'), O.sNames && !O.sBare); this.adapt(raw); if (!(this.fc = (this.fc || 0) + 1 & 7)) this.readout(p, g, agl); if (!(this.fc & 1)) this.mini();
   }
   /** Alpha-to-coverage leaves partial alpha on the canvas, so force it opaque afterwards. */
   draw() { R.render(this.scene, this.cam); const gl = R.getContext(); gl.colorMask(false, false, false, true); gl.clear(gl.COLOR_BUFFER_BIT); gl.colorMask(true, true, true, true); }
@@ -124,7 +127,7 @@ class World {
     this.mimg = new Image(); get(this.ctx.url('image')).then(r => r.blob()).then(b => { const u = URL.createObjectURL(b); this.mimg.onload = () => URL.revokeObjectURL(u); this.mimg.src = u; }).catch(() => {});
     const show = () => { const h = Math.floor(O.tod), m = Math.floor((O.tod % 1) * 60); $('todO').value = `${(h + 11) % 12 + 1}:${String(m).padStart(2, '0')} ${h < 12 ? 'am' : 'pm'}`; $('monO').value = dateLabel(O.mon); $('hazeO').value = O.haze < 20 ? 'Very clear' : O.haze < 50 ? 'Clear' : O.haze < 75 ? 'Hazy' : 'Thick'; $('fovO').value = `${O.fov}°`; }; show();
     let q; for (const k of ['tod', 'mon', 'haze', 'fov']) { $(k).value = O[k]; on($(k), 'input', e => { O[k] = +e.target.value; show(); save(); if (k === 'fov') { this.cam.fov = O.fov; this.cam.updateProjectionMatrix(); } else if (!q) q = requestAnimationFrame(() => { q = 0; this.light(); }); }); }
-    for (const k of ['sTrees', 'sBuildings', 'sGrass', 'sBare', 'sDead', 'sHigh']) { $(k).checked = O[k]; on($(k), 'change', e => { O[k] = e.target.checked; save(); if (k === 'sHigh') { this.prMax = Math.min(devicePixelRatio, O.sHigh ? 2 : 1); this.pr = this.prMax; this.size(); } else this.vis(); }); } if (!O.sHigh) this.pr = this.prMax = 1;
+    for (const k of ['sTrees', 'sBuildings', 'sGrass', 'sRoads', 'sStreet', 'sNames', 'sBare', 'sDead', 'sHigh']) { $(k).checked = O[k]; on($(k), 'change', e => { O[k] = e.target.checked; save(); if (k === 'sHigh') { this.prMax = Math.min(devicePixelRatio, O.sHigh ? 2 : 1); this.pr = this.prMax; this.size(); } else this.vis(); }); } if (!O.sHigh) this.pr = this.prMax = 1;
     on($('nav'), 'click', e => { if (e.target.dataset.v) { this.mode(e.target.dataset.v); $('gl').focus(); } }); on($('nav'), 'keydown', this.ctx.api.seg('nav'));
     on($('opts'), 'click', () => { const o = $('settings').hidden; $('settings').hidden = !o; $('opts').setAttribute('aria-expanded', o); });
     on(window, 'keydown', e => { if (e.target.matches?.('input,dialog *')) return; const m = { Digit1: 'orbit', Digit2: 'fly', Digit3: 'walk', Digit4: 'tour' }[e.code]; if (m) this.mode(m); });
@@ -134,19 +137,21 @@ class World {
   }
   about() {
     const h = this.head, s = this.src || {}, n = v => v.toLocaleString(), L = [];
-    L.push(['Ground', `Measured. ${(s.demsrc || ['USGS 3DEP elevation'])[0]}, sampled every meter. This is bare earth, so bridges and overpasses are missing.`]);
+    L.push(['Ground', `Measured. ${(s.demsrc || ['USGS 3DEP elevation'])[0]}, sampled every meter. This is bare earth, so bridges are added separately from the map and lidar.`]);
     L.push(['Color', s.imgsrc ? `Photographed. USDA NAIP aerial imagery from ${s.imgsrc.date}, ${s.imgsrc.gsd} m per pixel. Shadows in the photo stay in place when you move the sun.` : 'Photographed. USGS aerial imagery.']);
     if (!h) L.push(['Trees and buildings', 'Still loading.']); else {
       L.push(['Trees', h.lidar ? `${n(h.trees)} trees and shrubs. Position, height and crown width are measured from ${n(h.lidar.points)} lidar points (${h.lidar.name}${h.lidar.year ? ', ' + h.lidar.year : ''}). Species type is inferred from land cover and shape. Branches and leaves are generated; leaf-out, fall color and leaf drop follow typical dates for this latitude and elevation.` : `${n(h.trees)} trees placed from green areas in the photo. No open lidar was found here, so heights are guesses.`]);
       if (h.lidar) { const [bl, co] = h.dead_judged || []; L.push(['Likely dead trees', `${n(h.dead || 0)} flagged. These crowns let through more lidar pulses or are narrower than similar trees here, and look brown or gray in the photo. It is an estimate: a flagged tree may also have been cut since the ${h.lidar.year || 'lidar'} survey, or be a pole.${bl === false && co ? ' Broadleaf trees could not be judged here because the photo shows too little green, as in autumn.' : !bl && !co ? ' There was not enough to judge here.' : ''}`]); }
-      L.push(['Buildings', `${n(h.buildings)} footprints from FEMA USA Structures and OpenStreetMap. ${n(h.buildings_lidar)} have roof shape and height from lidar${h.buildings > h.buildings_lidar ? `; ${n(h.buildings - h.buildings_lidar)} use listed or typical heights` : ''}. Roof color is from the photo. Doors face the nearest street. Wall materials and colors are real only where OpenStreetMap lists them; otherwise walls, windows, doors, porches and chimneys are invented.`]);
+      L.push(['Buildings', `${n(h.buildings)} footprints from FEMA USA Structures and OpenStreetMap. ${n(h.buildings_lidar)} have roof shape and height from lidar${h.buildings > h.buildings_lidar ? `; ${n(h.buildings - h.buildings_lidar)} use listed or typical heights` : ''}. Roof color and markings are from the aerial photo, with brightness evened out. Chimneys and rooftop equipment are placed from lidar where it is dense enough. Garages face a mapped driveway or pavement seen in the photo, and doors face the nearest street. No open data shows walls from the side, so wall materials, windows, doors and porches are invented in the style of the region, except where OpenStreetMap lists the real material or color.`]);
     }
-    L.push(['Water and roads', 'Mapped. USGS 3D Hydrography Program and OpenStreetMap. Ripples are generated.'], ['Grass and close-up ground texture', 'Generated, using the photo for color and near-infrared for where plants grow.'], ['Horizon', 'Measured, at about 4 m to 50 m detail, out to 26 km.']);
+    if (h?.street) { const c = h.street.count, W = [['signal', 'traffic light arms'], ['stop', 'stop signs'], ['lamp', 'street lights'], ['pole', 'utility poles'], ['pylon', 'transmission towers'], ['tower', 'cell and radio towers'], ['steps', 'outdoor stairways'], ['hydrant', 'fire hydrants'], ['watertower', 'water towers'], ['palm', 'palm trees']].filter(([k]) => c[k]).map(([k, t]) => `${n(c[k])} ${t}`);
+      L.push(['Streets', `${W.length ? W.join(', ') + '. ' : ''}Locations are from OpenStreetMap and FCC tower lists, so unmapped items can be missing.${c.found ? ` ${n(c.found)} of the poles, lights and masts were found only in lidar; which kind they are is a guess from height, wires and distance to a road.` : ''}${h.unseen ? ` ${n(h.unseen)} listed towers are left out because lidar shows nothing that tall there.` : ''} Traffic lights are mapped per junction, so where each arm stands is estimated. Their timing is invented.`]); }
+    L.push(['Water and roads', 'Mapped. USGS 3D Hydrography Program and OpenStreetMap. Road widths come from lane counts or typical values. Lane paint, asphalt texture and ripples are generated. Bridge heights are from lidar where available.'], ['Grass and close-up ground texture', 'Generated, using the photo for color and near-infrared for where plants grow.'], ['Horizon', 'Measured, at about 4 m to 50 m detail, out to 26 km.']);
     $('provbody').replaceChildren(...L.map(([a, b]) => { const p = document.createElement('p'), t = document.createElement('strong'); t.textContent = a + '. '; p.append(t, b); return p; })); $('prov').showModal();
   }
   fail(m) { this.ctx.quit(); this.ctx.api.toast(m, 9000); }
   dispose() {
-    if (this.dead) return; this.dead = true; R.setAnimationLoop(null); this.uiAc.abort(); this.nav.dispose(); clearTimeout(this.ht); this.T.dispose(); this.sky.dispose(); this.forest?.dispose(); this.grass?.dispose(); this.blds?.dispose(); this.img.forEach(t => t.free()); this.mask?.dispose(); this.can?.dispose(); this.blanks.forEach(t => t.dispose());
+    if (this.dead) return; this.dead = true; R.setAnimationLoop(null); this.uiAc.abort(); this.nav.dispose(); clearTimeout(this.ht); this.T.dispose(); this.sky.dispose(); this.forest?.dispose(); this.grass?.dispose(); this.blds?.dispose(); this.roads?.dispose(); this.props?.dispose(); $('tags').hidden = true; this.img.forEach(t => t.free()); this.mask?.dispose(); this.can?.dispose(); this.blanks.forEach(t => t.dispose());
   }
 }
 export const _debug = { get world() { return live; }, get R() { return R; }, U, O };

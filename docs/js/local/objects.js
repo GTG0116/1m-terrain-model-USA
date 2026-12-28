@@ -1,5 +1,6 @@
 // Worker: lidar points -> individual trees and roof planes. Same method as server/lidar.py.
 import { nearest, box, gauss, dilate, erode, sample, resize, inRings, pct } from './grid.js';
+import { uprights, streetscape } from './street.js';
 
 let seed = 3; const rnd = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v, bit = (...c) => { const m = new Uint8Array(128); c.forEach(i => m[i] = 1); return m; };
@@ -41,7 +42,7 @@ function deadChance(q) {
   return { out, judged };
 }
 
-function trees(fr, pt, sm, sw, sh, ndvi, bm, ever, ew, eh, info) {
+function trees(fr, pt, sm, sw, sh, ndvi, bm, ever, ew, eh, info, up) {
   const cell = fr.W * fr.H > 6.5e6 ? .75 : .6, W = Math.ceil(fr.W / cell), H = Math.ceil(fr.H / cell), n = W * H, { E, Y, h, c, N } = pt;
   let chm = new Float32Array(n); const at = i => clamp((fr.H - Y[i]) / cell | 0, 0, H - 1) * W + clamp(E[i] / cell | 0, 0, W - 1);
   for (let i = 0; i < N; i++) if (h[i] > .4 && h[i] < 95 && !NOT_TREE[c[i] & 127]) { const k = at(i); if (h[i] > chm[k]) chm[k] = h[i]; }
@@ -67,12 +68,14 @@ function trees(fr, pt, sm, sw, sh, ndvi, bm, ever, ew, eh, info) {
   const ch = [0, 1, 2, 3].map(k => box(Float32Array.from({ length: sw * sh }, (_, i) => sm[i * 4 + k]), sw, sh, 5)), look = (a, w, hh, e, y) => sample(a, w, hh, e / fr.W * w - .5, (1 - y / fr.H) * hh - .5);
   const nir = [], pos = []; for (let p = 0; p < P; p++) { const e = (pi[p] + .5) * cell, y = fr.H - (pj[p] + .5) * cell; pos.push([e, y]); nir.push(look(ch[3], sw, sh, e, y)); }
   const tall = nir.filter((_, p) => top[p] > 4), qs = tall.length > 50 ? [.2, .5, .8].map(q => pct(tall, q)) : null; let rows = [], q = { P, top, rad: new Float32Array(P), con: new Float32Array(P), gap: Float32Array.from(seen, (s, p) => low[p] / Math.max(1, s)), green, seen, lum: new Float32Array(P), clear: new Uint8Array(P), wild: new Float32Array(P) }, k = Math.max(1, Math.round(1.8 / fr.W * sw)), nb = dilate(bm, sw, sh, 2 * k + 1);
+  const posts = new Map(); up.list.forEach(u => { const k = (u.p[0] >> 2) * 8192 + (u.p[1] >> 2); posts.has(k) ? posts.get(k).push(u) : posts.set(k, [u]); });
+  const isPost = (e, y, t, r) => { if (r > (t > 25 ? 3.4 : 1.7)) return false; for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (const u of posts.get(((e >> 2) + i) * 8192 + (y >> 2) + j) || []) if (Math.hypot(u.p[0] - e, u.p[1] - y) < 2) return true; return false; };
   for (let p = 0; p < P; p++) {
     const [e, y] = pos[p], t = top[p], r = Math.min(Math.max(.45, Math.sqrt(area[p] / Math.PI) * 1.12), .5 * t + .8);
     let base = .2; if (cnt[p] > 8) { let a = 0, b = 0; const w = cnt[p] * .12; while (b < B - 1 && a + hist[p * B + b] < w) a += hist[p * B + b++]; base = (b + .5) / B; }
     let con = look(ever, ew, eh, e, y), sl = clamp((t / (2 * r) - 1.6) / 2.5, -.25, .35); if (qs) sl += clamp((qs[1] - nir[p]) / Math.max(12, qs[2] - qs[0]), -.6, .6) * .8; con = clamp(con + sl * (1 - Math.abs(2 * con - 1)), 0, 1);
     const rgb = [0, 1, 2].map(k => look(ch[k], sw, sh, e, y)); q.rad[p] = r; q.con[p] = con; q.lum[p] = (rgb[0] + rgb[1] + rgb[2]) / 3; q.clear[p] = look(nb, sw, sh, e, y) < .3; q.wild[p] = look(ever, ew, eh, e, y);
-    if (!(t > 1.1 && area[p] > .8) || t > 4 && r < 1.25 && green[p] < .1 || t > 25 && r < .13 * t && !q.clear[p]) continue;      // specks; lamp posts, utility poles, roof corners; echoes from the sides of tall buildings
+    if (!(t > 1.1 && area[p] > .8) || t > 4 && r < 1.25 && green[p] < .1 || t > 25 && r < .13 * t && !q.clear[p] || t > 12 && r < .075 * t || t > 5 && r < .11 * t && green[p] < .2 || isPost(e, y, t, r)) continue;      // specks; lamp posts, utility poles, roof corners; echoes from the sides of tall buildings
     rows.push([e, y, t, r, base, con, ...rgb, p]);
   }
   const { out: dead, judged } = deadChance(q); info.judged = judged;
@@ -152,23 +155,41 @@ const edge = (x, y, rings) => { let m = Infinity; for (const r of rings) for (le
 /** Typical sunlit roof colour from the photo, ignoring overhanging leaves and shade. */
 function roofColor(px) { const c = px.filter(v => (v[3] - v[0]) / Math.max(1, v[3] + v[0]) < .14); if (c.length < 5) return [-1, -1, -1]; const l = c.map(v => v[0] + v[1] + v[2]), a = pct(l, .45), b = pct(l, .88), k = c.filter((_, i) => l[i] >= a && l[i] <= b); return [0, 1, 2].map(q => k.reduce((s, v) => s + v[q], 0) / Math.max(1, k.length)); }
 
-/** Compact building records for scene/houses.js; the layout is described in server/lidar.py. */
-function buildings(fr, fps, pt, sm, sw, sh, roads) {
-  const st = { total: 0, lidar: 0 }, out = [], G = 8, gw = (fr.W / G | 0) + 1, gh = (fr.H / G | 0) + 1; let start, ord;
+/** Things standing on a roof: chimneys on pitched roofs, equipment on flat ones. Compact groups of returns above every nearby plane. */
+function onRoof(pts, P, lab, flat) {
+  const hi = []; for (const p of pts) { let z = -Infinity, near = false; for (let i = 0; i < P.length; i++) { const v = P[i][0] * p[0] + P[i][1] * p[1] + P[i][2]; if (Math.abs(v - p[2]) < .35) near = true; if (v < p[2] + .35 && v > z) z = v; } if (!near && p[2] - z > (flat ? .6 : .45) && p[2] - z < (flat ? 5 : 3)) hi.push([...p, p[2] - z]); }
+  const out = [], done = new Uint8Array(hi.length), R = flat ? 1.3 : .95; if (hi.length > 1500) return out;
+  for (let i = 0; i < hi.length; i++) { if (done[i]) continue; const g = [i]; done[i] = 1; for (let k = 0; k < g.length; k++) for (let j = 0; j < hi.length; j++) if (!done[j] && Math.hypot(hi[j][0] - hi[g[k]][0], hi[j][1] - hi[g[k]][1]) < R) { done[j] = 1; g.push(j); }
+    if (g.length < 2) continue; const q = g.map(j => hi[j]), x0 = Math.min(...q.map(v => v[0])), x1 = Math.max(...q.map(v => v[0])), y0 = Math.min(...q.map(v => v[1])), y1 = Math.max(...q.map(v => v[1])), w = Math.max(x1 - x0, y1 - y0), up = pct(q.map(v => v[3]), .85), dz = pct(q.map(v => v[2]), .9) - pct(q.map(v => v[2]), .1);
+    if (w > (flat ? 9 : 2) || dz > (flat ? 1.6 : 1.1)) continue; out.push([(x0 + x1) / 2, (y0 + y1) / 2, pct(q.map(v => v[2]), .85), up, w, g.length]); }
+  return out.sort((a, b) => b[5] - a[5]).slice(0, flat ? 24 : 2);
+}
+/** Aerial photos are often overexposed. Scales roof brightness so a typical house roof reads as shingle, keeping the differences between roofs. */
+function balance(list, mapped) {
+  const L = [[], []], kind = t => { let o = 22, m = 0; for (let k = 0; k < t[19]; k++) o += 1 + 2 * t[o]; for (let k = 0; k < t[20]; k++) m = Math.max(m, Math.hypot(t[o + k * 3], t[o + k * 3 + 1])); return t[20] ? m > .1 ? 0 : 1 : t[6] === 0 ? 0 : 1; }, l = t => (t[14] + t[15] + t[16]) / 3, photo = t => t[14] >= 0 && !mapped.has(t);
+  const ks = list.map(kind); list.forEach((t, i) => photo(t) && L[ks[i]].push(l(t))); const g = L.map((v, i) => v.length > 4 ? Math.min(1, [108, 158][i] / pct(v, .5)) : i ? .9 : .75); list.forEach((t, i) => { if (photo(t)) for (let c = 14; c < 17; c++) t[c] *= g[ks[i]]; });
+}
+/** Local building habits: 0 mixed North-east, 1 Midwest, 2 South-east, 3 Texas and Oklahoma, 4 Florida and Gulf, 5 South-west and California, 6 North-west and mountains. */
+const region = (lat, lng) => lat < 31 && lng > -94 ? 4 : lng < -103 ? lat < 38.5 ? 5 : 6 : lat < 37 ? lng < -91 ? 3 : 2 : lng < -80.5 ? 1 : 0;
+
+/** Compact building records for scene/houses.js: numbers, rings, planes, samples, then ground height at each corner, things on the roof, region and driveway end. */
+function buildings(fr, fps, pt, sm, sw, sh, roads, drives) {
+  const st = { total: 0, lidar: 0 }, mapped = new Set(), out = [], G = 8, gw = (fr.W / G | 0) + 1, gh = (fr.H / G | 0) + 1; let start, ord;
   if (pt) {
     const { E, Y, h, c, N } = pt, want = new Uint8Array(gw * gh); for (const f of fps) { let a = Infinity, b = Infinity, x = -Infinity, y = -Infinity; for (const [p, q] of f.rings[0]) { a = Math.min(a, p); x = Math.max(x, p); b = Math.min(b, q); y = Math.max(y, q); } for (let j = Math.max(0, b / G | 0); j <= Math.min(gh - 1, y / G | 0); j++) for (let i = Math.max(0, a / G | 0); i <= Math.min(gw - 1, x / G | 0); i++) want[j * gw + i] = 1; }
     const id = i => { const k = clamp(Y[i] / G | 0, 0, gh - 1) * gw + clamp(E[i] / G | 0, 0, gw - 1); return want[k] && h[i] > 1.6 && h[i] < 420 && !NOT_ROOF[c[i] & 127] ? k : -1; }; start = new Int32Array(gw * gh + 1); for (let i = 0; i < N; i++) { const k = id(i); if (k >= 0) start[k + 1]++; } for (let i = 0; i < gw * gh; i++) start[i + 1] += start[i]; ord = new Int32Array(start[gw * gh]); const p = start.slice(); for (let i = 0; i < N; i++) { const k = id(i); if (k >= 0) ord[p[k]++] = i; }
   }
+  const paved = (() => { const l = []; for (let i = 0; i < sw * sh; i += 53) l.push(sm[i * 4] + sm[i * 4 + 1] + sm[i * 4 + 2]); return pct(l, .5); })();
   fps.forEach((f, bi) => {
     if (bi % 100 === 0) say(.82 + .17 * bi / fps.length, `Modelling building ${bi.toLocaleString()} of ${fps.length.toLocaleString()}`);
     const rings = f.rings.map(r => simplify(r, .15)).filter((r, i) => r.length > 3 || !i); if (rings[0].length < 4) return;
     const area = Math.abs(area2(rings[0]) / 2) - rings.slice(1).reduce((s, r) => s + Math.abs(area2(r) / 2), 0); if (area < 9) return;
     let ce = 0, cn = 0; { const r = rings[0], [ox, oy] = r[0]; let s = 0; for (let i = 0; i < r.length - 1; i++) { const a = r[i][0] - ox, b = r[i][1] - oy, c = r[i + 1][0] - ox, d = r[i + 1][1] - oy, k = a * d - c * b; s += k; ce += (a + c) * k; cn += (b + d) * k; } ce = ox + ce / (3 * s); cn = oy + cn / (3 * s); } if (!(ce > 2 && cn > 2 && ce < fr.W - 2 && cn < fr.H - 2)) return;
     const gz = rings.flat().map(p => fr.ground(p[0], p[1])), g0 = Math.min(...gz), gm = pct(gz, .5), xs = rings[0].map(p => p[0]), ys = rings[0].map(p => p[1]), bb = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-    let P = null, lab, zc = null, x, y, z, kn;
+    let P = null, lab, zc = null, x, y, z, kn, raw = [], dense = 0;
     if (pt) {
       let q = []; for (let j = Math.max(0, bb[1] / G | 0); j <= Math.min(gh - 1, bb[3] / G | 0); j++) for (let i = start[j * gw + Math.max(0, bb[0] / G | 0)], e = start[j * gw + Math.min(gw - 1, bb[2] / G | 0) + 1]; i < e; i++) { const p = ord[i], X = pt.E[p], Y = pt.Y[p]; if (X > bb[0] && X < bb[2] && Y > bb[1] && Y < bb[3] && inRings(X, Y, rings) && edge(X, Y, rings) > .25) q.push(p); }
-      const roof = q.filter(p => (pt.c[p] & 127) === 6); if (roof.length > Math.max(12, .3 * q.length)) q = roof;                       // classified roof returns exclude overhanging trees
+      raw = q; dense = q.length / area; const roof = q.filter(p => (pt.c[p] & 127) === 6); if (roof.length > Math.max(12, .3 * q.length)) q = roof;                       // classified roof returns exclude overhanging trees
       const solid = q.filter(p => pt.c[p] & 128); if (solid.length > Math.max(12, .3 * q.length)) q = solid;                               // roofs reflect once, foliage several times
       if (q.length > 4000) { const k = q.length / 4000; q = Array.from({ length: 4000 }, (_, i) => q[(i + rnd()) * k | 0]); }
       if (q.length >= Math.max(10, .12 * area)) {
@@ -182,18 +203,24 @@ function buildings(fr, fps, pt, sm, sw, sh, roads) {
     let at = S; if (!at.length) { at = []; for (let i = 0; i < 400; i++) { const u = bb[0] + rnd() * (bb[2] - bb[0]), v = bb[1] + rnd() * (bb[3] - bb[1]); if (inRings(u, v, rings)) at.push([u - ce, v - cn]); } }
     const px = at.map(([u, v]) => { const i = clamp((1 - (v + cn) / fr.H) * sh | 0, 0, sh - 1) * sw + clamp((u + ce) / fr.W * sw | 0, 0, sw - 1); return [sm[i * 4], sm[i * 4 + 1], sm[i * 4 + 2], sm[i * 4 + 3]]; }), roof = f.roof[0] >= 0 ? f.roof : roofColor(px);
     let fx = 0, fy = 0, fd = 120 * 120; for (let i = 0; i < roads.length; i += 2) { const u = roads[i] - ce, v = roads[i + 1] - cn, d = u * u + v * v; if (d < fd) { fd = d; const m = Math.max(.01, Math.sqrt(d)); fx = u / m; fy = v / m; } }
-    const rs = rings.map(r => r.slice(0, -1).map(p => [p[0] - ce, p[1] - cn])), o = [0, ce, cn, gm, g0, sd, f.kind, tall, f.levels, f.shape, f.wall, ...f.color, ...roof, fx, fy, rs.length, P?.length || 0, S.length]; for (const r of rs) o.push(r.length, ...r.flat()); for (const p of P || []) o.push(...p); for (const p of S) o.push(...p); o[0] = o.length; out.push(Float32Array.from(o));
+    const rs = rings.map(r => r.slice(0, -1).map(p => [p[0] - ce, p[1] - cn])), o = [0, ce, cn, gm, g0, sd, f.kind, tall, f.levels, f.shape, f.wall, ...f.color, ...roof, fx, fy, rs.length, P?.length || 0, S.length], shut = rs.map(r => [...r, r[0]]), flat = P && P.every(p => Math.hypot(p[0], p[1]) < .1), top = P && raw.length < 30000 ? onRoof(raw.map(p => [pt.E[p] - ce, pt.Y[p] - cn, pt.h[p] + fr.ground(pt.E[p], pt.Y[p])]).filter(q => edge(q[0], q[1], shut) > .3), P, lab, flat) : []; let dv = [0, 0], dd = 14; for (const [u, v] of drives) { if (Math.abs(u - ce) > 60 || Math.abs(v - cn) > 60) continue; const d = inRings(u, v, rings) ? 0 : edge(u, v, rings); if (d < dd) { dd = d; dv = [u - ce, v - cn]; } }
+    // no mapped driveway: the street-side wall with pavement in front of it in the photo is where the garage goes
+    if (dd === 14 && (f.kind === 0 || f.kind === 6 || f.kind < 0) && area < 500 && (fx || fy)) { const R = rs[0], w = Math.sign(area2(shut[0])) || 1; let best = .74; for (let i = 0; i < R.length; i++) { const p = R[i], q = R[(i + 1) % R.length], L = Math.hypot(q[0] - p[0], q[1] - p[1]); if (L < 3.4) continue; const nx = w * (q[1] - p[1]) / L, ny = -w * (q[0] - p[0]) / L; if (nx * fx + ny * fy < -.25) continue;
+      for (let u = 1.7; u <= L - 1.6; u += 1.2) { let n = 0; for (const d of [2, 3.5, 5, 7]) for (const s of [-.8, .8]) { const e = p[0] + (q[0] - p[0]) * (u + s) / L + nx * d + ce, y = p[1] + (q[1] - p[1]) * (u + s) / L + ny * d + cn, k = (clamp((1 - y / fr.H) * sh | 0, 0, sh - 1) * sw + clamp(e / fr.W * sw | 0, 0, sw - 1)) * 4, l = sm[k] + sm[k + 1] + sm[k + 2]; if ((sm[k + 3] - sm[k]) / Math.max(1, sm[k + 3] + sm[k]) < .06 && l > paved) n++; } const v = n / 8 + .1 * (nx * fx + ny * fy); if (v > best) { best = v; dv = [p[0] + (q[0] - p[0]) * u / L + nx, p[1] + (q[1] - p[1]) * u / L + ny]; } } } }
+    for (const r of rs) o.push(r.length, ...r.flat()); for (const p of P || []) o.push(...p); for (const p of S) o.push(...p); for (const p of rs[0]) o.push(fr.ground(p[0] + ce, p[1] + cn)); o.push(top.length); for (const t of top) o.push(...t.slice(0, 5)); o.push(dense, region(fr.lat, fr.lng), ...dv); o[0] = o.length; const rec = Float32Array.from(o); if (f.roof[0] >= 0) mapped.add(rec); out.push(rec);
   });
-  return { out, st };
+  balance(out, mapped); return { out, st };
 }
 
 const answer = ({ data: a }) => {
   try {
     const fr = new Frame(a), sm = a.sm, n = a.sw * a.sh, nd = new Float32Array(n); for (let i = 0; i < n; i++) nd[i] = (sm[i * 4 + 3] - sm[i * 4]) / Math.max(1, sm[i * 4 + 3] + sm[i * 4]);
     const bm = dilate(a.bm, a.sw, a.sh, 3); let pt = null; if (a.pts) { say(.72, 'Measuring heights above ground'); pt = heights(fr, a.pts); }
-    say(.75, 'Finding individual trees'); const info = {}, T = pt ? trees(fr, pt, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh, info) : guess(fr, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh), { out: list, st } = buildings(fr, a.fps, pt, sm, a.sw, a.sh, a.roads);
+    const info = {}, raw = Float32Array.from(nd, v => clamp(v, 0, 1)); let up = null; if (pt) { say(.74, 'Looking for poles and towers'); up = uprights(fr, pt, bm, raw, a.sw, a.sh); }
+    say(.75, 'Finding individual trees'); const T = pt ? trees(fr, pt, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh, info, up) : guess(fr, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh), { out: list, st } = buildings(fr, a.fps, pt, sm, a.sw, a.sh, a.roads, a.feat.roads.filter(r => r.c === 2).flatMap(r => [r.p[0], r.p[r.p.length - 1]]));
+    say(.99, 'Placing roads, signals and poles'); const street = streetscape(fr, a.feat, pt, up, a.fps, info);
     const floats = list.reduce((s, t) => s + t.length, 0); let dead = 0; for (let i = 9; i < T.length; i += 10) dead += T[i] > .5;
-    let j = new TextEncoder().encode(JSON.stringify({ trees: T.length / 10, dead, dead_judged: info.judged || null, floats, buildings: st.total, buildings_lidar: st.lidar, notes: a.notes, lidar: a.src })); j = new Uint8Array([...j, ...new Array(-(j.length + 4) & 3).fill(32)]);
+    let j = new TextEncoder().encode(JSON.stringify({ trees: T.length / 10, dead, dead_judged: info.judged || null, floats, buildings: st.total, buildings_lidar: st.lidar, notes: a.notes, lidar: a.src, unseen: info.unseen, street })); { const q = new Uint8Array(j.length + (-(j.length + 4) & 3)).fill(32); q.set(j); j = q; }
     const buf = new ArrayBuffer(4 + j.length + T.length * 4 + floats * 4); new DataView(buf).setUint32(0, j.length, true); new Uint8Array(buf, 4).set(j); let o = 4 + j.length; new Float32Array(buf, o, T.length).set(T); o += T.length * 4; for (const t of list) { new Float32Array(buf, o, t.length).set(t); o += t.length * 4; }
     out.postMessage({ done: buf }, [buf]);
   } catch (e) { out.postMessage({ error: String(e?.stack || e) }); }

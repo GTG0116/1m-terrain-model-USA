@@ -4,8 +4,8 @@ import { ShapeUtils } from '../../vendor/three.core.js';
 
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v, H = Math.PI / 2;
 export const USE = { house: 0, flats: 2, shop: 3, plant: 4, civic: 5, shed: 6 }, PART = { wall: 0, roof: 1, trim: 2, brick: 3, eave: 4, metal: 5 };
-/** Floats per vertex: position 3, along wall + height + wall length + seed, finish + eave height + door code + part, rgb. */
-export const STRIDE = 14;
+/** Floats per vertex: position 3, along wall + height + wall length + seed, finish + eave height + door code + part, rgb, ground height at the wall. */
+export const STRIDE = 15;
 const rng = s => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
 const med = a => { a = Float64Array.from(a).sort(); return a.length ? a[a.length >> 1] : NaN; };
 const area2 = r => { let s = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) s += r[j][0] * r[i][1] - r[i][0] * r[j][1]; return s; };
@@ -16,11 +16,16 @@ const SIDING = [[226, 222, 211], [205, 197, 180], [178, 184, 184], [150, 160, 16
 const BRICK = [[148, 110, 96], [160, 122, 104], [134, 100, 90], [174, 142, 120], [146, 118, 104]], STUCCO = [[208, 194, 168], [222, 214, 198], [190, 172, 146], [200, 198, 192], [178, 164, 148]], METAL = [[188, 190, 188], [150, 158, 162], [204, 198, 184], [142, 96, 86], [112, 124, 116]], STONE = [[164, 156, 142], [146, 138, 126]];
 const DOORS = [[96, 34, 30], [36, 52, 72], [48, 62, 50], [58, 44, 34], [230, 226, 216], [40, 40, 42]], SHINGLE = [[92, 88, 84], [112, 104, 96], [84, 76, 70], [126, 120, 114], [100, 84, 72]];
 
+/** Share of homes with siding, brick, stucco and stone by region (see region() in local/objects.js). Loosely after Census new-home surveys. */
+const HABIT = [[.66, .24, .04, .06], [.6, .32, .03, .05], [.52, .4, .05, .03], [.22, .66, .06, .06], [.22, .26, .5, .02], [.14, .05, .78, .03], [.78, .1, .08, .04]];
+const HOME = r => (b, h = HABIT[b.region] || HABIT[0], v = r()) => v < h[0] ? 0 : v < h[0] + h[1] ? 1 : v < h[0] + h[1] + h[2] ? 2 : 4;
+
 export function parse(f, o) {
   let i = o + 1; const n = k => { const r = f.subarray(i, i + k); i += k; return r; }, one = () => f[i++];
   const b = { ce: one(), cn: one(), gm: one(), g0: one(), seed: one(), use: one(), height: one(), levels: one(), shape: one(), mat: one(), wall: [...n(3)], roof: [...n(3)], front: [...n(2)] }, nr = one(), np = one(), ns = one();
   b.rings = []; for (let k = 0; k < nr; k++) { const m = one(), r = n(m * 2), q = []; for (let j = 0; j < m; j++) q.push([r[j * 2], r[j * 2 + 1]]); b.rings.push(q); }
-  b.planes = []; for (let k = 0; k < np; k++) b.planes.push([...n(3)]); b.s = n(ns * 4); b.ns = ns; b.next = o + f[o]; return b;
+  b.planes = []; for (let k = 0; k < np; k++) b.planes.push([...n(3)]); b.s = n(ns * 4); b.ns = ns;
+  b.gz = [...n(b.rings[0].length)]; b.top = []; for (let k = one(); k > 0; k--) b.top.push([...n(5)]); b.dense = one(); b.region = one(); b.drive = [...n(2)]; b.next = o + f[o]; return b;
 }
 
 /** Main wall direction (0 to 90 degrees), weighted by wall length. */
@@ -64,7 +69,7 @@ function cut(poly, l) { const A = [], B = []; for (let i = 0; i < poly.length; i
 
 /** Makes one building. Returns a flat vertex array. */
 export function house(b) {
-  const r = rng(b.seed * 1e9), { rings } = b; rings.forEach((q, i) => { if (area2(q) < 0 === (i === 0)) q.reverse(); }); const A = Math.abs(area2(rings[0]) / 2) - rings.slice(1).reduce((s, q) => s + Math.abs(area2(q) / 2), 0), ax = axisOf(rings[0]), lab = Int16Array.from({ length: b.ns }, (_, i) => b.s[i * 4 + 3]);
+  const r = rng(b.seed * 1e9), { rings } = b; rings.forEach((q, i) => { if (area2(q) < 0 === (i === 0)) { q.reverse(); if (!i) b.gz.reverse(); } }); const A = Math.abs(area2(rings[0]) / 2) - rings.slice(1).reduce((s, q) => s + Math.abs(area2(q) / 2), 0), ax = axisOf(rings[0]), lab = Int16Array.from({ length: b.ns }, (_, i) => b.s[i * 4 + 3]);
   let P = b.ns ? tidy(b, lab, ax) : b.planes, L; const known = P.length > 0; if (!known && b.ns) { b.height = clamp(med(Array.from({ length: b.ns }, (_, i) => b.s[i * 4 + 2])) - b.gm + 1, 2.8, 8); b.ns = 0; }
   if (!known) {                                                                     // no lidar here: a typical roof over the longer side
     const c = Math.cos(ax), s = Math.sin(ax), U = rings[0].map(p => p[0] * c + p[1] * s), V = rings[0].map(p => p[1] * c - p[0] * s), u0 = Math.min(...U), u1 = Math.max(...U), v0 = Math.min(...V), v1 = Math.max(...V), swap = u1 - u0 < v1 - v0, w = (swap ? u1 - u0 : v1 - v0) / 2, small = A < 420 && w < 8 && b.use !== USE.shop && b.shape !== 1, k = small ? (b.shape === 3 ? .42 : .5) : 0;
@@ -92,11 +97,11 @@ export function house(b) {
   const hs = []; for (const g of G.values()) hs.push([hz(g.l, g.x, g.y), g.a]); const top = Math.max(...hs.map(h => h[0])) - b.gm, small = A < 62 && top < 5.5;
   if (use < 0 || use === USE.house && (A > 650 || top > 13)) use = use === USE.house ? USE.flats : top > 13 || A > 700 ? USE.shop : USE.house; if (use === USE.house && small) use = USE.shed; if (use === USE.plant && top > 16) use = USE.shop;
   // 0 siding, 1 brick, 2 stucco or concrete, 3 metal, 4 stone
-  const mat = b.mat === 5 ? 0 : b.mat === 6 ? 2 : b.mat && b.mat < 5 ? b.mat : use === USE.plant ? (r() < .7 ? 3 : 2) : use === USE.civic ? (r() < .75 ? 1 : 2) : use === USE.shop ? (r() < .45 ? 1 : 2) : use === USE.flats ? (r() < .5 ? 1 : r() < .5 ? 0 : 2) : r() < .6 ? 0 : r() < .6 ? 1 : r() < .75 ? 2 : 4, pick = a => a[r() * a.length | 0], wall = b.wall[0] >= 0 ? b.wall : b.mat === 6 ? [104, 118, 126] : pick([SIDING, BRICK, STUCCO, METAL, STONE][mat]);
+  const mat = b.mat === 5 ? 0 : b.mat === 6 ? 2 : b.mat && b.mat < 5 ? b.mat : use === USE.plant ? (r() < .7 ? 3 : 2) : use === USE.civic ? (r() < .75 ? 1 : 2) : use === USE.shop ? (r() < .45 ? 1 : 2) : use === USE.flats ? (r() < .5 ? 1 : r() < .5 ? 0 : 2) : HOME(r)(b), pick = a => a[r() * a.length | 0], wall = b.wall[0] >= 0 ? b.wall : b.mat === 6 ? [104, 118, 126] : pick([SIDING, BRICK, STUCCO, METAL, STONE][mat]);
   let roof = b.roof[0] >= 0 ? b.roof : pick(SHINGLE); { const l = (roof[0] + roof[1] + roof[2]) / 3, m = flat ? .2 : .1; roof = roof.map(v => clamp(l + (v - l) * 1.1, 255 * m, 225)); roof[1] = Math.min(roof[1], (roof[0] + roof[2]) / 2 * 1.02); }          // leaves nearby tint roofs green in the photo
   const tr = wall[0] + wall[1] + wall[2] > 640 && r() < .4 ? [70, 72, 74] : r() < .8 ? [236, 234, 228] : [96, 84, 72], trim = use === USE.shop || use === USE.plant || use === USE.civic ? wall.map(v => v * .86) : tr;
 
-  const o = [], sd = b.seed, put = (p, z, u, v, len, fin, eave, door, part, c) => o.push(p[0] + b.ce, p[1] + b.cn, z, u, v, len, sd, fin, eave, door, part, c[0], c[1], c[2]);
+  const o = [], sd = b.seed, put = (p, z, u, v, len, fin, eave, door, part, c, g = 0) => o.push(p[0] + b.ce, p[1] + b.cn, z, u, v, len, sd, fin, eave, door, part, c[0], c[1], c[2], g);
   const quad = (p, q, a, d, e, f, part, c) => { for (const [w, z] of [[p, a], [q, d], [q, e], [p, a], [q, e], [p, f]]) put(w, z, 0, 0, 0, 0, 0, 0, part, c); };                 // p-q along the bottom (a, d), top (e, f)
   const poly = (ps, zs, part, c) => { for (let i = 1; i < ps.length - 1; i++) for (const k of [0, i, i + 1]) put(ps[k], zs[k], 0, 0, 0, 0, 0, 0, part, c); };
   const block = (x, y, dx, dy, w, d, z0, z1, part, c) => { const q = [[-w, -d], [w, -d], [w, d], [-w, d]].map(([u, v]) => [x + dx * u - dy * v, y + dy * u + dx * v]); q.forEach((p, i) => quad(p, q[(i + 1) % 4], z0, z0, z1, z1, part, c)); poly(q, q.map(() => z1), part, c); };
@@ -118,14 +123,17 @@ export function house(b) {
   const es = outer.filter(e => e.ri === 0).map(e => [Math.min(e.z0, e.z1), Math.hypot(e.q[0] - e.p[0], e.q[1] - e.p[1])]).sort((a, c) => a[0] - c[0]); let tot = 0, acc = 0; es.forEach(e => tot += e[1]); let eave = 2.4; const share = flat ? .7 : .35; for (const e of es) { acc += e[1]; if (acc >= tot * share) { eave = e[0] - b.gm; break; } } eave = Math.max(2.2, eave);
 
   // front door on the wall that faces the street
-  let F = -1, fb = 0; rim.forEach(([x, y, l], i) => { const p = rings[0][i], q = rings[0][(i + 1) % rings[0].length], nx = (q[1] - p[1]) / l, ny = (p[0] - q[0]) / l, d = b.front[0] || b.front[1] ? Math.max(0, nx * b.front[0] + ny * b.front[1]) : .4 + .6 * r(), v = l < 2.4 ? 0 : d * d * Math.min(l, 9) * (1 + .03 * (x * b.front[0] + y * b.front[1])); if (v > fb) { fb = v; F = i; } });
+  let F = -1, fb = 0; rim.forEach(([x, y, l], i) => { const p = rings[0][i], q = rings[0][(i + 1) % rings[0].length], nx = (q[1] - p[1]) / l, ny = (p[0] - q[0]) / l, d = b.front[0] || b.front[1] ? Math.max(0, nx * b.front[0] + ny * b.front[1]) : .4 + .6 * r(), v = l < 2.4 ? 0 : d * d * Math.min(l, 9) * (1 + .03 * (x * b.front[0] + y * b.front[1])) * (b.gm - (b.gz[i] + b.gz[(i + 1) % rings[0].length]) / 2 > 1.2 ? .15 : 1); if (v > fb) { fb = v; F = i; } });
   let door = 0, garage = 0, fl = F < 0 ? 0 : rim[F][2]; const zf = F < 0 ? 0 : Math.min(...outer.filter(e => e.ri === 0 && e.i === F).flatMap(e => [e.z0, e.z1])) - b.gm;
   if (F >= 0) { if (use === USE.shed) { garage = A > 16 && fl > 3.2 ? (fl > 5.8 ? 1 : 2) : 0; door = garage ? 0 : fl / 2; } else if (use === USE.house) { if (fl > 10.5 && r() < .6) { garage = 1; door = (fl - 6.2) * (.45 + r() * .3); } else if (fl > 7.5 && r() < .4) { garage = 2; door = (fl - 4) * .55; } else door = fl * (.32 + r() * .36); } else if (use === USE.plant) { garage = fl > 7 ? 1 : 2; door = fl > 9 ? 1.6 : 0; } else door = fl / 2; }
-  const code = i => i === F ? garage * 1000 + door : 0;
+  // a mapped driveway shows which wall the garage is on
+  let GW = -1; if ((b.drive[0] || b.drive[1]) && (use === USE.house || use === USE.shed)) { let m = 1e9; rim.forEach(([x, y, l], i) => { if (l < 3) return; const p = rings[0][i], q = rings[0][(i + 1) % rings[0].length], t = clamp(((b.drive[0] - p[0]) * (q[0] - p[0]) + (b.drive[1] - p[1]) * (q[1] - p[1])) / (l * l), .1, .9), d = Math.hypot(p[0] + (q[0] - p[0]) * t - b.drive[0], p[1] + (q[1] - p[1]) * t - b.drive[1]) - Math.min(l, 6) * .15; if (d < m) { m = d; GW = i; } }); }
+  if (GW >= 0) { const l = rim[GW][2]; if (GW === F) { if (use === USE.shed) door = 0; else if (fl < 7.5) GW = -1; else door = Math.min(door || fl * .35, fl - (fl > 10.5 ? 7.4 : 4.6)); if (GW >= 0) garage = use === USE.shed ? (fl > 5.8 ? 1 : 2) : fl > 10.5 ? 1 : 2; } else { if (garage && F >= 0 && use === USE.house) door = fl * (.32 + r() * .36); garage = 0; if (use === USE.shed) door = 0; } }
+  const code = i => i === F && (garage || door) ? garage * 1000 + door : i === GW && GW !== F ? (rim[GW][2] > 6.8 ? 1000 : 2000) : 0;
 
   for (const e of outer) {
-    const u = (p) => (p[0] - e.a[0]) * e.dx + (p[1] - e.a[1]) * e.dy, u0 = u(e.p), u1 = u(e.q), lo = b.g0 - 1, dc = e.ri ? 0 : code(e.i), fin = mat * 10 + use, ev = tall ? floors(Math.min(e.z0, e.z1) - b.gm) : eave;
-    for (const [w, z, s] of [[e.p, lo, u0], [e.q, lo, u1], [e.q, e.z1, u1], [e.p, lo, u0], [e.q, e.z1, u1], [e.p, e.z0, u0]]) put(w, z, s, z - b.gm, e.l, fin, ev, dc, PART.wall, wall);
+    const u = (p) => (p[0] - e.a[0]) * e.dx + (p[1] - e.a[1]) * e.dy, u0 = u(e.p), u1 = u(e.q), lo = b.g0 - 1, dc = e.ri ? 0 : code(e.i), fin = mat * 10 + use, ev = tall ? floors(Math.min(e.z0, e.z1) - b.gm) : eave, gA = b.gz[e.i] - b.gm, gB = b.gz[(e.i + 1) % rings[0].length] - b.gm, gr = s => e.ri ? 0 : Math.min(0, gA + (gB - gA) * clamp(s / e.l, 0, 1));
+    for (const [w, z, s] of [[e.p, lo, u0], [e.q, lo, u1], [e.q, e.z1, u1], [e.p, lo, u0], [e.q, e.z1, u1], [e.p, e.z0, u0]]) put(w, z, s, z - b.gm, e.l, fin, ev, dc, PART.wall, wall, gr(s));
   }
   // outward offsets: mitred at corners, straight elsewhere
   const off = (e, p, d) => { const R = rings[e.ri], n = R.length, one = j => { const a = R[(j + n) % n], c = R[(j + 1 + n) % n], l = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1; return [(c[1] - a[1]) / l, (a[0] - c[0]) / l]; }, n1 = one(e.i); let m = null; if (Math.hypot(p[0] - R[e.i][0], p[1] - R[e.i][1]) < .05) m = one(e.i - 1); else if (Math.hypot(p[0] - R[(e.i + 1) % n][0], p[1] - R[(e.i + 1) % n][1]) < .05) m = one(e.i + 1); if (!m) return [p[0] + n1[0] * d, p[1] + n1[1] * d]; const k = Math.max(.35, 1 + n1[0] * m[0] + n1[1] * m[1]); return [p[0] + (n1[0] + m[0]) / k * d, p[1] + (n1[1] + m[1]) / k * d]; };
@@ -136,16 +144,26 @@ export function house(b) {
     const w = use === USE.shed ? .22 : use === USE.plant ? .25 : .42 + r() * .2, th = .17;
     for (const e of outer) { const a = off(e, e.p, w), d = off(e, e.q, w), za = Math.max(zAt(P[e.c.l], ...a), e.z0 - 1), zd = Math.max(zAt(P[e.c.l], ...d), e.z1 - 1); poly([e.p, a, d, e.q], [e.z0, za, zd, e.z1], PART.eave, roof); quad(a, d, za - th, zd - th, zd, za, PART.trim, trim); poly([e.q, d, a, e.p], [e.z1 - th, zd - th, za - th, e.z0 - th], PART.trim, trim.map(v => v * .9)); }
   }
+  if (!flat && (use === USE.house || use === USE.flats)) {                           // gutters along level eaves, a downspout at some corners
+    const w = .5, wt = trim.map(v => Math.min(240, v * 1.02));
+    for (const e of outer) { if (e.ri || Math.abs(e.z0 - e.z1) > .06 || Math.hypot(P[e.c.l][0], P[e.c.l][1]) < .1) continue; const a = off(e, e.p, w), d = off(e, e.q, w), a2 = off(e, e.p, w + .11), d2 = off(e, e.q, w + .11), za = Math.max(zAt(P[e.c.l], ...a), e.z0 - 1) - .03, zd = Math.max(zAt(P[e.c.l], ...d), e.z1 - 1) - .03; quad(a2, d2, za - .12, zd - .12, zd, za, PART.trim, wt); poly([d2, a2, a, d], [zd - .12, za - .12, za - .12, zd - .12], PART.trim, wt);
+      if (Math.hypot(e.p[0] - rings[0][e.i][0], e.p[1] - rings[0][e.i][1]) < .05 && e.l > 2.5) { const q = [e.p[0] + e.dx * .16 + e.dy * .05, e.p[1] + e.dy * .16 - e.dx * .05]; block(q[0], q[1], e.dx, e.dy, .045, .04, b.gz[e.i] + .1, e.z0 - .16, PART.trim, wt); } }
+  }
   // doorstep and porch
   if (F >= 0 && door && use === USE.house) {
     const p = rings[0][F], q = rings[0][(F + 1) % rings[0].length], dx = (q[0] - p[0]) / fl, dy = (q[1] - p[1]) / fl, nx = dy, ny = -dx, at = (u, d) => [p[0] + dx * u + nx * d, p[1] + dy * u + ny * d], big = r() < .38 && !garage && fl > 6, w = big ? Math.min(fl / 2 - .4, 3.2) : .95, dp = big ? 1.9 : 1.15, c = big ? [fl / 2, 0] : [door, 0], m = at(c[0], dp / 2);
     block(m[0], m[1], dx, dy, w, dp / 2, b.g0 - .6, b.gm + .16, PART.trim, [168, 164, 156]);
+    { const g = b.gz[F] + (b.gz[(F + 1) % rings[0].length] - b.gz[F]) * clamp(c[0] / fl, 0, 1), rise = b.gm + .16 - g, n = Math.min(12, Math.ceil(rise / .18) - 1), sw = Math.min(w, 1.1); if (rise > .24) for (let i = 0; i < n; i++) { const e = at(c[0], dp + .28 * (i + .5)); block(e[0], e[1], dx, dy, sw, .145, g - .5, b.gm + .16 - rise * (i + 1) / (n + 1), PART.trim, [158, 154, 146]); }
+      if (rise > .24 && n > 2) for (const s of [-1, 1]) { const run = .28 * n, u = c[0] + s * (sw - .05), a = at(u, dp), e = at(u, dp + run), za = b.gm + 1.05, ze = g + 1.0; quad(a, e, za - .06, ze - .06, ze, za, PART.trim, trim); for (const [q, z] of [[a, za], [e, ze]]) block(q[0], q[1], dx, dy, .035, .035, z - 1.05, z, PART.trim, trim); } }
     if (zf > 2.75 && (big || r() < .55)) { const t = b.gm + Math.min(zf - .2, 2.75), k = at(c[0] - w - .12, 0), g = at(c[0] + w + .12, 0), k2 = at(c[0] - w - .12, dp + .2), g2 = at(c[0] + w + .12, dp + .2), dr = .32; poly([k, k2, g2, g], [t + dr, t, t, t + dr], PART.eave, roof); quad(k2, g2, t - .16, t - .16, t, t, PART.trim, trim); quad(k, k2, t - .16, t - .16, t, t + dr, PART.trim, trim); quad(g2, g, t - .16, t - .16, t + dr, t, PART.trim, trim); poly([g, g2, k2, k], [t - .16, t - .16, t - .16, t - .16], PART.trim, trim); for (const u of big ? [-w + .1, -w / 3, w / 3, w - .1] : [-w + .08, w - .08]) { const y = at(c[0] + u, dp); block(y[0], y[1], dx, dy, .065, .065, b.gm + .1, t - .1, PART.trim, trim); } }
   }
   // chimney near the ridge, or plant on a flat roof
   const spot = tries => { const q = rings[0], xs = q.map(p => p[0]), ys = q.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), out = []; for (let i = 0; i < tries; i++) { const x = x0 + r() * (x1 - x0), y = y0 + r() * (y1 - y0); if (inside(x, y, rings) && edgeDist(x, y, rings) > (flat ? 2.2 : 1)) out.push([x, y, hz(cells.find(c => { for (let k = 0; k < c.p.length; k++) { const a = c.p[k], d = c.p[(k + 1) % c.p.length]; if ((d[0] - a[0]) * (y - a[1]) - (d[1] - a[1]) * (x - a[0]) < -1e-6) return false; } return true; })?.l ?? 0, x, y)]); } return out; }, c = Math.cos(ax), s = Math.sin(ax);
-  if (!flat && use === USE.house && A > 80 && r() < .5) { const q = spot(14).sort((u, v) => v[2] - u[2])[0]; if (q) block(q[0], q[1], c, s, .42, .32, q[2] - .8, q[2] + 1.15, PART.brick, mat === 1 ? wall : BRICK[b.seed * 5 | 0]); }
-  if (flat && A > 260 && use !== USE.house) for (const q of spot(Math.min(9, 2 + A / 260 | 0))) block(q[0], q[1], c, s, .8 + r() * .7, .6 + r() * .5, q[2] - .2, q[2] + .9 + r() * .5, PART.metal, [172, 174, 172]);
+  const seen = b.top.filter(t => inside(t[0], t[1], rings));
+  if (!flat && (use === USE.house || use === USE.flats)) for (const t of seen) block(t[0], t[1], c, s, clamp(t[4] / 2 + .2, .32, .7), .32, t[2] - t[3] - .7, t[2] + .08, PART.brick, mat === 1 ? wall : BRICK[b.seed * 5 | 0]);
+  if (flat && use !== USE.house) for (const t of seen) block(t[0], t[1], c, s, clamp(t[4] / 2 + .3, .5, 4), clamp(t[4] / 3 + .25, .45, 2.6), t[2] - t[3] - .1, t[2], PART.metal, [172, 174, 172]);
+  if (!seen.length && !(known && b.dense > 5) && !flat && use === USE.house && A > 80 && r() < .5) { const q = spot(14).sort((u, v) => v[2] - u[2])[0]; if (q) block(q[0], q[1], c, s, .42, .32, q[2] - .8, q[2] + 1.15, PART.brick, mat === 1 ? wall : BRICK[b.seed * 5 | 0]); }
+  if (!seen.length && !(known && b.dense > 3) && flat && A > 260 && use !== USE.house) for (const q of spot(Math.min(9, 2 + A / 260 | 0))) block(q[0], q[1], c, s, .8 + r() * .7, .6 + r() * .5, q[2] - .2, q[2] + .9 + r() * .5, PART.metal, [172, 174, 172]);
   return new Float32Array(o);
 }
 

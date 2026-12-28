@@ -6,9 +6,9 @@ import { inRings, nearest } from './grid.js';
 const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 function osm(b) {
   const p = lnglat(b[0], b[1]), q = lnglat(b[2], b[3]), bb = [p[1], p[0], q[1], q[0]].map(v => v.toFixed(6)).join();
-  return json('osm/' + bb, async () => {
-    const query = `[out:json][timeout:25];(way[building](${bb});relation[building](${bb});way[highway](${bb});way[railway=rail](${bb});way[natural=water](${bb});relation[natural=water](${bb});way[waterway=riverbank](${bb});way[amenity=parking](${bb}););out geom;`;
-    for (const u of [...OVERPASS, OVERPASS[0]]) try { return (await askJson(u, { method: 'POST', body: new URLSearchParams({ data: query }) }, 30000, 1)).elements; } catch { await new Promise(r => setTimeout(r, 1500)); }
+  return json('osm2/' + bb, async () => {
+    const query = `[out:json][timeout:60];(way[building](${bb});relation[building](${bb});way[highway](${bb});way[railway~"^(rail|light_rail|tram|subway|narrow_gauge)$"](${bb});way[natural=water](${bb});relation[natural=water](${bb});way[waterway=riverbank](${bb});way[amenity=parking](${bb});way[leisure=swimming_pool](${bb});way[barrier~"^(fence|wall|retaining_wall|hedge|guard_rail|city_wall)$"](${bb});way[power~"^(line|minor_line)$"](${bb});node[highway~"^(traffic_signals|stop|give_way|street_lamp|crossing|bus_stop)$"](${bb});node[power~"^(pole|tower)$"](${bb});nwr[man_made~"^(tower|mast|communications_tower|water_tower|storage_tank|silo|chimney|flagpole|utility_pole)$"](${bb});node[power=generator]["generator:source"=wind](${bb});node[emergency=fire_hydrant](${bb}););out geom;`;
+    for (const u of [...OVERPASS, OVERPASS[0]]) try { return (await askJson(u, { method: 'POST', body: new URLSearchParams({ data: query }) }, 75000, 1)).elements; } catch { await new Promise(r => setTimeout(r, 1500)); }
     throw new Error('OpenStreetMap is not responding');
   }, 60 * 864e5);
 }
@@ -41,6 +41,43 @@ export async function streets(b) {
   const o = []; for (const e of await osm(b)) { const h = e.tags?.highway; if (!get(ROAD, h) || h === 'service' || !(e.geometry?.length > 1)) continue; const r = ring(e.geometry); for (let i = 0; i < r.length - 1; i++) { const n = Math.max(1, Math.hypot(r[i + 1][0] - r[i][0], r[i + 1][1] - r[i][1]) / 8 | 0); for (let k = 0; k < n; k++) o.push(r[i][0] + (r[i + 1][0] - r[i][0]) * k / n, r[i][1] + (r[i + 1][1] - r[i][1]) * k / n); } } return o;
 }
 
+/** Rank of each road type; bigger roads are drawn over smaller ones. 0 path, 1 paved walk, 2 driveway, 3 service, 4 local, 5 tertiary, 6 secondary, 7 primary, 8 trunk, 9 motorway. */
+const RANK = table({ 0: 'path track bridleway', 1: 'footway pedestrian cycleway', 3: 'service', 4: 'residential living_street unclassified', 5: 'tertiary tertiary_link', 6: 'secondary secondary_link', 7: 'primary primary_link', 8: 'trunk trunk_link', 9: 'motorway motorway_link' });
+const STRUCT = { GTOWER: 'guyed', LTOWER: 'lattice', MTOWER: 'monopole', POLE: 'monopole', MAST: 'monopole', TANK: 'roof', BANT: 'roof', BLDG: 'roof', B: 'roof' };
+const metres = v => { const m = /([\d.]+)\s*('|ft|feet)?/.exec(v || ''); return m ? +m[1] * (m[2] ? .3048 : 1) : 0; };
+
+/** Everything beside buildings and trees: roads, walks, stairs, rails, fences, power lines, street furniture, towers. Local metres east and north. */
+export async function features(b, k) {
+  const loc = p => [+((p[0] - b[0]) / k).toFixed(2), +((p[1] - b[1]) / k).toFixed(2)], W = (b[2] - b[0]) / k, H = (b[3] - b[1]) / k, notes = [], roads = [], ways = [], nodes = [];
+  const pc = ['Cellular_Towers_in_the_United_States', 'AllStruc,StrucType,Licensee'], [o, c, a] = await Promise.allSettled([osm(b),
+    arcgis(`https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/${pc[0]}/FeatureServer/0`, b, pc[1], 'cell'),
+    arcgis('https://services.arcgis.com/B7X7NCOKKXditlwZ/arcgis/rest/services/FCC_Antenna_Structures/FeatureServer/0', b, 'STRUCHT,ENTITY', 'asr')]);
+  if (o.status !== 'fulfilled') notes.push('OpenStreetMap unavailable'); if (c.status !== 'fulfilled' && a.status !== 'fulfilled') notes.push('Tower registry unavailable');
+  for (const e of o.value || []) {
+    const t = e.tags || {}, under = t.tunnel && t.tunnel !== 'no' || t.indoor === 'yes' || t.location === 'underground';
+    if (e.type === 'node' && e.lat !== undefined) { const p = loc(merc(e.lon, e.lat)); nodes.push({ id: e.id, p, h: t.highway, pw: t.power, m: t.man_made, em: t.emergency, dir: t.direction || t['traffic_signals:direction'], stop: t.stop, mark: t['crossing:markings'] || t.crossing, ht: metres(t.height), tt: t['tower:type'], tc: t['tower:construction'], name: t.name || t.operator || '' }); continue; }
+    const g = e.geometry; if (under) continue;
+    if (t.man_made && get(OSM_USE, t.building) === undefined || t.man_made === 'water_tower') { const r = polys(e)[0]?.[0]; if (r) { const q = bounds(r); nodes.push({ id: 0, p: loc([(q[0] + q[2]) / 2, (q[1] + q[3]) / 2]), m: t.man_made, r: (q[2] - q[0] + q[3] - q[1]) / 4 / k, ht: metres(t.height), tt: t['tower:type'], tc: t['tower:construction'], name: t.name || '' }); } if (t.man_made) continue; }
+    if (e.type !== 'way' || !(g?.length > 1) || g.some(q => !q)) continue; let p = ring(g).map(loc), n = e.nodes || [];
+    // keep the stretch near the area, with one vertex either side
+    const near = p.map(q => q[0] > -20 && q[1] > -20 && q[0] < W + 20 && q[1] < H + 20), cross = i => { const u = p[i], v = p[i + 1]; return u && v && Math.min(u[0], v[0]) < W && Math.max(u[0], v[0]) > 0 && Math.min(u[1], v[1]) < H && Math.max(u[1], v[1]) > 0; }; let i0 = 0, i1 = p.length - 1; while (i0 < i1 && !near[i0] && !cross(i0)) i0++; while (i1 > i0 && !near[i1] && !cross(i1 - 1)) i1--; if (i1 <= i0) continue; p = p.slice(i0, i1 + 1); n = n.slice(i0, i1 + 1);
+    const bridge = t.bridge && t.bridge !== 'no' ? 1 : 0, name = t.name || '';
+    if (t.highway === 'steps') { if (!t.conveying || t.conveying === 'no') ways.push({ k: 'steps', p, w: metres(t.width) || 2, up: t.incline === 'up' ? 1 : t.incline === 'down' ? -1 : 0, c: parseInt(t.step_count) || 0, rail: t.handrail !== 'no', n }); continue; }
+    if (t.barrier) { ways.push({ k: t.barrier.replace('city_', ''), p, h: metres(t.height), ty: t.fence_type || t.material || '' }); continue; }
+    if (t.power) { ways.push({ k: 'power', p, n, minor: t.power === 'minor_line' }); continue; }
+    if (t.railway) { if (t.highway || t.railway === 'subway' && +t.layer < 0) continue; roads.push({ c: 30, p, n, w: 3, l: 1, o: 0, b: bridge, name }); continue; }
+    let r = get(RANK, t.highway); if (r === undefined || t.area === 'yes') continue; const lanes = parseInt(t.lanes) || 0, ow = t.oneway === '-1' ? -1 : t.oneway === 'yes' || t.highway === 'motorway' || t.junction === 'roundabout' ? 1 : 0; let w, u = UNPAVED.has(t.surface) || r === 0 && !['asphalt', 'concrete', 'paved', 'paving_stones'].includes(t.surface);
+    if (r === 0 && !u) r = 1; if (r === 1 && u) r = 0;
+    if (t.footway === 'crossing' || t.path === 'crossing' || t.cycleway === 'crossing') { const m = t['crossing:markings'] || t.crossing || ''; if (/^(no|unmarked|informal)$/.test(m) || m === 'uncontrolled' && t['crossing:markings'] === 'no') continue; roads.push({ c: 20, p, n, w: 2.6, l: /^(lines|dashes|surface)$/.test(m) ? 0 : 1, o: 0, b: 0, name: '' }); continue; }
+    if (r < 2) w = Math.min(8, metres(t.width) || (r ? t.highway === 'footway' ? 1.6 : 2.6 : t.highway === 'track' ? 2.6 : 1.2));
+    else { if (r === 3 && t.service === 'driveway') r = 2; w = r === 2 ? 3 : Math.max(ROAD[t.highway] || 4.5, lanes * 3.4 + (r > 7 ? 3 : r > 4 ? 1 : 0)); if (metres(t.width) > 3 && r !== 2) w = metres(t.width); if (ow && !lanes && r < 8) w = Math.min(w, r > 4 ? 7.5 : 5.5); }
+    const l = lanes || (r > 7 ? 2 : r === 7 ? ow ? 2 : 4 : r > 1 && !ow ? 2 : 1), sw = t['sidewalk:both'] === 'yes' ? 'both' : t['sidewalk:left'] === 'yes' ? 'left' : t['sidewalk:right'] === 'yes' ? 'right' : t.sidewalk;
+    roads.push({ c: r, p, n, w: +w.toFixed(1), l, o: ow, b: bridge, u: u ? 1 : 0, aisle: t.service === 'parking_aisle' ? 1 : 0, sw: sw === 'both' || sw === 'yes' ? 3 : sw === 'left' ? 1 : sw === 'right' ? 2 : 0, name });
+  }
+  const pick = (r, h, ty, nm) => (r.value || []).filter(f => f.geometry?.type === 'Point').map(f => ({ p: loc(f.geometry.coordinates), h: +f.properties[h] || 0, ty: get(STRUCT, f.properties[ty]) || '', name: String(f.properties[nm] || '').slice(0, 60) }));
+  return { roads, ways, nodes, cell: [...pick(c, 'AllStruc', 'StrucType', 'Licensee'), ...pick(a, 'STRUCHT', '', 'ENTITY')], notes };
+}
+
 export async function footprints(b) {
   const out = [], notes = []; const [o, f] = await Promise.allSettled([osm(b), arcgis('https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/USA_Structures_View/FeatureServer/0', b, 'HEIGHT,OCC_CLS,PRIM_OCC', 'structures2')]);
   if (o.status === 'fulfilled') for (const e of o.value) { const t = e.tags || {}, k = t.building; if (!k || ['no', 'roof', 'carport'].includes(k)) continue; const num = v => parseFloat((v || '').split(';')[0].replace(/[^\d.]/g, '')) || 0; for (const r of polys(e)) out.push({ rings: r, kind: get(OSM_USE, k) ?? (['school', 'place_of_worship', 'library', 'townhall'].includes(t.amenity) ? 5 : t.shop || t.office ? 3 : -1), height: num(t.height), levels: num(t['building:levels']), shape: get(SHAPES, t['roof:shape']) || 0, wall: get(WALLS, t['building:material'] || t['building:cladding']) || 0, color: color(t['building:colour']), roof: color(t['roof:colour']) }); } else notes.push('OpenStreetMap unavailable');
@@ -66,6 +103,8 @@ export async function surfaces(b, w, h, k) {
     if (t.amenity === 'parking' && !['underground', 'multi-storey'].includes(t.parking) && !UNPAVED.has(t.surface)) for (const r of polys(e)) road.fill([r[0]]);
     if (t.railway === 'rail' && t.bridge && line) road.line(ring(e.geometry), 6 * k);
     if (ROAD[t.highway] && t.tunnel !== 'yes' && !UNPAVED.has(t.surface) && line) road.line(ring(e.geometry), Math.max(ROAD[t.highway], (parseFloat(t.lanes) || 0) * 3.5) * k);
+    if (['footway', 'cycleway', 'steps', 'pedestrian'].includes(t.highway) && line && t.area !== 'yes' && t.tunnel !== 'yes' && t.bridge !== 'yes' && !UNPAVED.has(t.surface)) road.line(ring(e.geometry), 1.8 * k);
+    if (t.leisure === 'swimming_pool' && t.indoor !== 'yes' && t.location !== 'indoor') for (const r of polys(e)) water.fill(r);
     if (t.natural === 'water' || t.waterway === 'riverbank') for (const r of polys(e)) water.fill(r);
   }
   for (const f of y.value || []) for (const p of parts(f.geometry)) water.fill(p);

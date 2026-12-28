@@ -1,10 +1,10 @@
 // Coordinator worker: answers the same requests as the Python server, entirely inside the browser.
 import { D, merc } from './geo.js';
 import { dem, terrarium, basemap, photo, naipItems, link, demTile, demGrid, slopeTile, imgTile, info, each, ask } from './source.js';
-import { footprints, streets, surfaces, evergreen, surveys, points, canvas } from './vector.js';
+import { footprints, streets, features, surfaces, evergreen, surveys, points, canvas } from './vector.js';
 import { dilate, resize } from './grid.js';
 
-const VERSION = 1, KEEP = 12, SMALL = (navigator.deviceMemory || 8) < 8, shelf = caches.open('one-meter-scenes').catch(() => null);
+const VERSION = 2, KEEP = 12, SMALL = (navigator.deviceMemory || 8) < 8, shelf = caches.open('one-meter-scenes').catch(() => null);
 const scenes = new Map();
 
 class Scene {
@@ -19,7 +19,7 @@ class Scene {
   keep(name, make) {
     if (!this.run.has(name)) this.run.set(name, (async () => {
       const c = await shelf, u = `https://cache.local/${this.id}/${name}`, hit = await c?.match(u).catch(() => null); if (hit) return hit.blob();
-      const r = await make(), b = r instanceof Blob ? r : new Blob([r]); c?.put(u, new Response(b)).catch(() => {}); return b;
+      const r = await make(), b = r instanceof Blob ? r : new Blob([r]); if (!r.partial) c?.put(u, new Response(b)).catch(() => {}); return b;          // a result with a source missing is tried again next time
     })().catch(e => { this.run.delete(name); throw e; }));
     return this.run.get(name);
   }
@@ -54,20 +54,20 @@ class Scene {
   prints() { return this.once('fps', () => footprints(this.b)); }
   async roofs(w, h) { const c = canvas(this.b, w, h); for (const f of (await this.prints()).fps) c.fill([f.rings[0]]); return c.read(); }
   mask() {
-    return this.keep('mask', async () => {
+    return this.keep('mask2', async () => {
       const r = Math.max(this.W, this.H) / Math.min(4096, Math.max(this.W, this.H) / .75), w = Math.round(this.W / r), h = Math.round(this.H / r), [{ road, water }, s, bm] = await Promise.all([surfaces(this.b, w, h, this.k), this.small(), this.roofs(w, h)]);
       const nd = new Float32Array(s.w * s.h); for (let i = 0; i < nd.length; i++) { const a = s.d[i * 4 + 3], b = s.d[i * 4]; nd[i] = Math.min(1, Math.max(0, (a - b) / Math.max(1, a + b) * 2)); } const v = resize(nd, s.w, s.h, w, h), k = dilate(bm, w, h, 3), o = new Uint8ClampedArray(w * h * 4);
       for (let i = 0, j = 0; i < v.length; i++, j += 4) { o[j] = road[i]; o[j + 1] = k[i] > 127 ? 0 : v[i] * 255; o[j + 2] = water[i]; o[j + 3] = 255; } const c = new OffscreenCanvas(w, h); c.getContext('2d').putImageData(new ImageData(o, w, h), 0, 0); return c.convertToBlob({ type: 'image/png' });
     });
   }
   objects() {
-    return this.keep('objects2', async () => {
+    return this.keep('objects7', async () => {
       const ew = Math.max(8, Math.round(this.W / 30)), eh = Math.max(8, Math.round(this.H / 30)), notes = []; this.note('objects', 0, 'Looking for lidar');
       const lidar = (async () => { const ds = await surveys(this.b).catch(() => (notes.push('Lidar index unavailable'), [])); for (const d of ds.slice(0, 3)) { try { const r = await points(d.name, this.b, (f, m) => this.note('objects', f * .7, m)); if (r.n > .3 * this.W * this.H) return { d, r }; } catch { /* next survey */ } } return null; })();
-      const [g, s, F, ever, past, street, li] = await Promise.all([this.height(0).then(b => b.arrayBuffer()), this.small(), this.prints(), evergreen(this.b, ew, eh), evergreen(this.b, ew, eh, 2011), streets(this.b).catch(() => []), lidar]), bm = Float32Array.from(await this.roofs(s.w, s.h), v => v / 255), sm = s.d.slice();
-      ever.forEach((v, i) => ever[i] = Math.max(v, past[i])); const loc = r => r.map(p => [(p[0] - this.b[0]) / this.k, (p[1] - this.b[1]) / this.k]), a = { k: this.k, W: this.W, H: this.H, g: new Float32Array(g), gw: this.gw, gh: this.gh, sm, sw: s.w, sh: s.h, bm, ever, ew, eh, roads: Float32Array.from(street, (v, i) => (v - this.b[i % 2]) / this.k), fps: F.fps.map(f => ({ ...f, rings: f.rings.map(loc) })), notes: [...F.notes, ...notes], pts: li?.r.out || null, src: li ? { name: li.d.name, year: li.d.year, points: li.r.n } : null };
+      const [g, s, F, ever, past, street, li, feat] = await Promise.all([this.height(0).then(b => b.arrayBuffer()), this.small(), this.prints(), evergreen(this.b, ew, eh), evergreen(this.b, ew, eh, 2011), streets(this.b).catch(() => []), lidar, features(this.b, this.k)]), bm = Float32Array.from(await this.roofs(s.w, s.h), v => v / 255), sm = s.d.slice();
+      ever.forEach((v, i) => ever[i] = Math.max(v, past[i])); const loc = r => r.map(p => [(p[0] - this.b[0]) / this.k, (p[1] - this.b[1]) / this.k]), a = { k: this.k, W: this.W, H: this.H, g: new Float32Array(g), gw: this.gw, gh: this.gh, sm, sw: s.w, sh: s.h, bm, ever, ew, eh, roads: Float32Array.from(street, (v, i) => (v - this.b[i % 2]) / this.k), fps: F.fps.map(f => ({ ...f, rings: f.rings.map(loc) })), feat, lat: this.lat, lng: this.lng, notes: [...new Set([...F.notes, ...notes, ...feat.notes])], pts: li?.r.out || null, src: li ? { name: li.d.name, year: li.d.year, points: li.r.n } : null };
       const w = await helper();
-      try { return await new Promise((ok, no) => { w.onmessage = ({ data: m }) => { if (m.progress) this.note('objects', ...m.progress); else m.done ? ok(m.done) : no(new Error(m.error)); }; w.postMessage(a, [g, sm.buffer, bm.buffer, ever.buffer, ...(a.pts || []).flatMap(p => [p.p.buffer, p.f.buffer])]); }); } finally { self.postMessage({ end: w.key }); }
+      try { return await new Promise((ok, no) => { w.onmessage = ({ data: m }) => { if (m.progress) this.note('objects', ...m.progress); else m.done ? (m.done.partial = a.notes.length > 0, ok(m.done)) : no(new Error(m.error)); }; w.postMessage(a, [g, sm.buffer, bm.buffer, ever.buffer, ...(a.pts || []).flatMap(p => [p.p.buffer, p.f.buffer])]); }); } finally { self.postMessage({ end: w.key }); }
     });
   }
   async sources() { const o = {}; for (const k of ['demsrc', 'imgsrc']) { const r = await (await shelf)?.match(`https://cache.local/${this.id}/${k}`).catch(() => null); if (r) o[k] = await r.json(); } return o; }

@@ -84,6 +84,7 @@
 
 <main id="view3d" hidden>
   <canvas id="gl" tabindex="0" aria-label="3D view"></canvas>
+  <div id="tags" aria-hidden="true" hidden></div>
   <div id="fade"></div>
 
   <div id="load3d">
@@ -113,6 +114,9 @@
       <label class="tog"><span>Mark likely dead trees<span id="deadN"></span></span><input type="checkbox" id="sDead"></label>
       <label class="tog"><span>Buildings</span><input type="checkbox" id="sBuildings" checked></label>
       <label class="tog"><span>Grass</span><input type="checkbox" id="sGrass" checked></label>
+      <label class="tog"><span>Road surfaces</span><input type="checkbox" id="sRoads" checked></label>
+      <label class="tog"><span>Lights, poles, towers, stairs</span><input type="checkbox" id="sStreet" checked></label>
+      <label class="tog"><span>Name what I see</span><input type="checkbox" id="sNames"></label>
       <label class="tog"><span>Bare earth only</span><input type="checkbox" id="sBare"></label>
       <hr>
       <label class="tog"><span>Highest detail</span><input type="checkbox" id="sHigh" checked></label>

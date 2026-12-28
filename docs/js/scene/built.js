@@ -6,7 +6,7 @@ import { STRIDE, PART } from './houses.js';
 /** Turns building records into geometry off the main thread. */
 export function assemble(records) { return new Promise((ok, no) => { const w = new Worker(new URL('./houses.js', import.meta.url), { type: 'module' }); w.onmessage = ({ data }) => { w.terminate(); ok(data); }; w.onerror = e => { w.terminate(); no(new Error(e.message || 'Buildings could not be shaped')); }; w.postMessage(records); }); }
 
-const PARS = /* glsl */`uniform sampler2D tC0, tNoise; uniform vec4 uR0b; varying vec4 vWl, vK; varying vec3 vC, vFn; float glass = 0., lit = 0.;
+const PARS = /* glsl */`uniform sampler2D tC0, tNoise; uniform vec4 uR0b; varying float vG; varying vec4 vWl, vK; varying vec3 vC, vFn; float glass = 0., lit = 0.;
   float h1(vec2 p){ p = fract(p * vec2(.1031, .1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x * 7.13); }
   // antialiased box: 1 inside |q| < h
   float bx(vec2 q, vec2 h, vec2 w){ vec2 a = clamp((h - abs(q)) / max(w, vec2(1e-4)) + .5, 0., 1.); return a.x * a.y; }
@@ -27,8 +27,10 @@ const COLOR = /* glsl */`
       vec3 rc = textureLod(tC0, (vW.xz - uR0b.xy) / uR0b.zw, 0.).rgb; float lr = dot(rc, vec3(.3, .59, .11)), lc = dot(c, vec3(.3, .59, .11)); rc *= clamp(lr, lc * .55, lc * 1.6) / max(lr, .004);
       c = mix(c, rc, .5) * (.86 + .28 * n0.r) * (1. + (n1.g - .5) * .16);
     } else {
+      // the aerial photo adds this roof's own marks: vents, skylights, patches, panels, moss. Broad light and shade are divided out
+      vec2 pu = (vW.xz - uR0b.xy) / uR0b.zw; vec3 hi = textureLod(tC0, pu, 0.).rgb + .012, lo = textureLod(tC0, pu, 3.2).rgb + .012; vec3 rt = hi / lo; float rl = dot(rt, vec3(.3, .59, .11)); c *= mix(vec3(rl), rt, .45) / max(rl, .01) * mix(1., clamp(rl, .5, 1.7), part == ${PART.roof}. ? .8 : .3);
       vec2 dir = normalize(gn.xz + 1e-6); vec2 r = vec2(dot(vW.xz, vec2(-dir.y, dir.x)), dot(vW.xz, dir) / max(gn.y, .2)), fw = fwidth(r) + 1e-4; float lum = dot(vC, vec3(.33));
-      bool metal = lum > .80 || sd > .93, tile = !metal && vC.r > vC.b * 1.45 && vC.r > .45;
+      bool metal = lum > .74 || sd > .965, tile = !metal && vC.r > vC.b * 1.45 && vC.r > .45;
       if (metal) { float g = line(r.x, .42, .022, fw.x); c *= 1. + g * .28 - line(r.x + .035, .42, .02, fw.x) * .35; }
       else if (tile) { float w = fract(r.x / .24); c *= 1. + (sin(w * 6.283) * .3 - .06) * fade(.24, fw.x); c *= 1. - .4 * line(r.y, .36, .025, fw.y); c *= 1. + (h1(floor(r / vec2(.24, .36))) - .5) * .3 * fade(.24, fw.x); }
       else { float row = floor(r.y / .143), o = h1(vec2(row, 1.7)); vec2 id = vec2(floor(r.x / .31 + o), row); float k = fade(.143, fw.y);
@@ -48,7 +50,7 @@ const COLOR = /* glsl */`
     float fh0 = use < .5 ? 2.75 : use < 2.5 ? 2.95 : use > 5.5 ? 2.4 : 3.7, fl = max(1., floor((eave + .55) / fh0)), fh = clamp(eave / fl, fh0 * .85, fh0 * 1.25);
     float bay = use < .5 ? 2.5 + 1.1 * r2 : use < 2.5 ? 2.9 + .7 * r2 : use < 3.5 ? 3.2 + 1.6 * r2 : use < 4.5 ? 5. : 3.3, m = floor((aL - (use < .5 ? .9 : .5)) / bay), dc = vK.z, gt = floor(dc / 1000.), du = dc - gt * 1000.; bool front = dc > 0.;
     vec3 back = c; float win = 0., frame = 0.;
-    if ((L > 0. || eave > 0.) && m > .5 && q.y > 0. && use < 5.5) {
+    if ((L > 0. || eave > 0.) && m > .5 && q.y > vG && use < 5.5) {
       float cw = aL / m; vec2 id = vec2(floor(q.x / cw), floor(q.y / fh)); vec2 f = vec2((fract(q.x / cw) - .5) * cw, q.y - id.y * fh); float ok = step(id.y, fl - 1.), hr = h1(id + sd * 91.);
       vec2 hs; float sill;
       if (use < .5) { hs = vec2(r3 < .5 ? .46 : .55, .68); if (hr > .84 && cw > 2.6 && id.y < .5) hs.x = .95; else if (hr < .12) hs = vec2(.36, .42); sill = 2.12 - 2. * hs.y; if (!front && h1(id * 3. + sd * 17.) < .22) ok = 0.; }
@@ -56,12 +58,13 @@ const COLOR = /* glsl */`
       else if (use < 3.5) { bool shop = id.y < .5 && fl < 4.; if (shop && !front) { hs = vec2(.6, .5); sill = 1.7; ok *= step(.55, hr); } else { hs = shop ? vec2(cw * .5 - .17, 1.3) : vec2(cw * (r1 < .5 ? .5 : .33) - .04, r1 < .5 ? .85 : .95); sill = shop ? .35 : .95; } }
       else if (use < 4.5) { hs = vec2(.9, .4); sill = max(1.8, eave - 1.5); f.y = q.y; ok = step(.5, hr); }
       else { hs = vec2(min(1.25, cw * .5 - .4), .98); sill = .85; }
+      if (id.y < 0.) ok *= step(vG + .35, id.y * fh + sill);      // daylight basement on the downhill side
       f.y -= sill + hs.y;
       if (front && id.y < .5) { float gw = gt == 1. ? 2.6 : gt == 2. ? 1.45 : 0., gu = aL - gw - (use < .5 ? .75 : .5), cx = (id.x + .5) * cw; if (gt > 0. && abs(cx - gu) < gw + hs.x + .15 || du > 0. && abs(cx - du) < hs.x + (use < .5 ? .75 : 1.3)) ok = 0.; }
-      float tw = use < .5 ? .1 : .06; frame = bx(f, hs + tw, fw) * ok; float pane = bx(f, hs - .035, fw) * ok, sash = 0.;
-      if (use < 2.5) { sash = max(bx(f, vec2(hs.x, .022), fw), hs.x > .8 ? bx(vec2(abs(f.x) - hs.x * .33, f.y), vec2(.03, hs.y), fw) : 0.); if (r2 > .6 && use < .5) sash = max(sash, max(bx(vec2(f.x, f.y - hs.y * .5), vec2(hs.x, .012), fw), bx(vec2(f.x, f.y - hs.y * .5), vec2(.012, hs.y * .5), fw))); }
-      else sash = max(bx(vec2(mod(f.x + hs.x, hs.x * 2. / max(1., floor(hs.x * 1.6))) - .0, f.y), vec2(.03, hs.y), fw), bx(vec2(f.x, f.y - hs.y * .45), vec2(hs.x, .025), fw));
-      glass = pane * (1. - sash); c = mix(c, use < 2.5 ? trim : vec3(.10, .105, .11), frame);
+      float tw = use < .5 ? .1 : .06; vec3 vd = (vW - cameraPosition) / dist; vec2 rec = vec2(dot(vd, vec3(gn.z, 0., -gn.x)), vd.y) * (use < 2.5 ? .1 : .16) / max(.22, abs(dot(vd, gn))) * step(0., L); vec2 fg = f + rec; /* glass sits behind the wall face */ frame = bx(f, hs + tw, fw) * ok; float pane = bx(f, hs - .035, fw) * ok, sash = 0., deep = bx(fg, hs - .035, fw);
+      if (use < 2.5) { sash = max(bx(fg, vec2(hs.x, .022), fw), hs.x > .8 ? bx(vec2(abs(fg.x) - hs.x * .33, fg.y), vec2(.03, hs.y), fw) : 0.); if (r2 > .6 && use < .5) sash = max(sash, max(bx(vec2(fg.x, fg.y - hs.y * .5), vec2(hs.x, .012), fw), bx(vec2(fg.x, fg.y - hs.y * .5), vec2(.012, hs.y * .5), fw))); }
+      else sash = max(bx(vec2(mod(fg.x + hs.x, hs.x * 2. / max(1., floor(hs.x * 1.6))) - .0, fg.y), vec2(.03, hs.y), fw), bx(vec2(fg.x, fg.y - hs.y * .45), vec2(hs.x, .025), fw));
+      glass = pane * (1. - sash) * deep; c = mix(c, use < 2.5 ? trim : vec3(.10, .105, .11), frame); c *= 1. - .5 * pane * (1. - deep);
       if (use < .5 && r3 > .72 && hs.x < .6 && mat != 3.) { float s = bx(vec2(abs(f.x) - hs.x - tw - .2, f.y), vec2(.18, hs.y + .04), fw) * ok; vec3 sc = r1 < .3 ? vec3(.02, .025, .03) : r1 < .55 ? vec3(.03, .06, .10) : r1 < .8 ? vec3(.04, .09, .06) : vec3(.09, .035, .03); c = mix(c, sc * (1. - .4 * line(f.y, .07, .012, fw.y)), s * step(1.7, cw - hs.x)); }
       c *= 1. - .35 * bx(vec2(f.x, f.y + hs.y + tw + .05), vec2(hs.x + tw, .05), fw) * ok; float in_ = step(.35, h1(id * 1.7 + sd * 13.)), up = smoothstep(-.3, 1., f.y / hs.y);
       vec3 room = mix(vec3(.018, .022, .026), vec3(.34, .32, .28) * (.75 + .25 * sin(f.x * 42.)), use < 2.5 ? in_ * step(hs.x * .55, abs(f.x)) * .55 + step(.72, hr) * step(.1, f.y) * .5 : 0.); c = mix(c, room * (1. - .45 * smoothstep(hs.y - .22, hs.y, f.y)), glass); lit = step(use < 2.5 ? .55 : .4, h1(id * 1.7 + sd * 29.));
@@ -73,8 +76,8 @@ const COLOR = /* glsl */`
       if (gt > 0.) { float gw = gt == 1. ? 2.45 : 1.3, gu = aL - gw - (use < .5 ? .9 : .5), gh = use == 4. ? 1.75 : 1.07; if (use > 5.5) gu = aL * .5; vec2 f = vec2(q.x - gu, q.y - gh); float fr = bx(f, vec2(gw + .12, gh + .12), fw), d = bx(f, vec2(gw, gh), fw); vec3 gc = r3 < .65 ? vec3(.74, .73, .70) : r3 < .85 ? vec3(.40, .36, .30) : vec3(.16, .10, .07);
         c = mix(c, trim, fr); glass *= 1. - fr; float g = max(line(f.y + gh, .53, .014, fw.y), use == 4. ? 0. : line(f.x, .61, .012, fw.x) * .5); c = mix(c, gc * (1. - .45 * g), d); c *= 1. - .35 * d * smoothstep(gh - .3, gh, f.y); }
     }
-    if (q.y < .24 && use != 4. && L > 0.) { c = mix(vec3(.36, .35, .33), c, clamp((q.y - .22) / fw.y + .5, 0., 1.)); }
-    c *= .86 + .24 * nz.r; c *= .74 + .26 * smoothstep(-.2, 1.3, q.y); if (L > 0. && q.y < eave) c *= 1. - .3 * smoothstep(eave - .55, eave, q.y) * (1. - glass);      // grime at the base, shade under the eaves
+    if (q.y < vG + .24 && use != 4. && L > 0.) { c = mix(vec3(.36, .35, .33), c, clamp((q.y - vG - .22) / fw.y + .5, 0., 1.)); }
+    c *= .86 + .24 * nz.r; c *= .74 + .26 * smoothstep(-.2, 1.3, q.y - vG); if (L > 0. && q.y < eave) c *= 1. - .3 * smoothstep(eave - .55, eave, q.y) * (1. - glass);      // grime at the base, shade under the eaves
   }
   diffuseColor.rgb = c;`;
 
@@ -83,14 +86,14 @@ export class Buildings {
     this.scene = scene; this.meshes = [];
     this.gw = Math.ceil(meta.W); this.gh = Math.ceil(meta.H); this.ox = meta.W / 2; this.oz = meta.H / 2; this.top = new Float32Array(this.gw * this.gh).fill(-1e9);
     this.mat = patch(new THREE.MeshLambertMaterial({ flatShading: true, side: THREE.DoubleSide }), {
-      key: 'building', vPars: 'attribute vec4 aW, aK; attribute vec3 aC; varying vec4 vWl, vK; varying vec3 vC, vFn;', vPre: 'vec3 pos = position, nrm = normal; vFn = normal; vWl = aW; vK = aK; vC = aC;', fPars: PARS, fColor: COLOR,
+      key: 'building', vPars: 'attribute float aG; varying float vG; attribute vec4 aW, aK; attribute vec3 aC; varying vec4 vWl, vK; varying vec3 vC, vFn;', vPre: 'vec3 pos = position, nrm = normal; vFn = normal; vWl = aW; vK = aK; vC = aC; vG = aG;', fPars: PARS, fColor: COLOR,
       fOut: /* glsl */`if (glass > 0.) { vec3 V = normalize(vW - cameraPosition), wn = normalize((vec4(normal, 0.) * viewMatrix).xyz), r = reflect(V, wn); float F = .07 + .8 * pow(1. - max(dot(-V, wn), 0.), 4.);
           vec3 en = mix(uHor * .2, skyCol(r), smoothstep(-.12, .1, r.y)); outgoingLight = mix(outgoingLight, en, F * glass) + vec3(1., .66, .32) * .8 * lit * glass * uNight; }`,
     }, { uR0b: U.uR0 });
     for (const [a, c] of chunks) {
-      const P = new Float32Array(c * 3), W = new Float32Array(c * 4), K = new Float32Array(c * 4), C = new Uint8Array(c * 3);
-      for (let i = 0; i < c; i++) { const o = (a + i) * STRIDE; P[i * 3] = v[o] - this.ox; P[i * 3 + 1] = v[o + 2] - base; P[i * 3 + 2] = this.oz - v[o + 1]; for (let k = 0; k < 4; k++) { W[i * 4 + k] = v[o + 3 + k]; K[i * 4 + k] = v[o + 7 + k]; } for (let k = 0; k < 3; k++) C[i * 3 + k] = Math.min(255, Math.max(0, v[o + 11 + k])); }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('aW', new THREE.BufferAttribute(W, 4)); g.setAttribute('aK', new THREE.BufferAttribute(K, 4)); g.setAttribute('aC', new THREE.BufferAttribute(C, 3, true)); g.computeVertexNormals(); g.computeBoundingSphere();
+      const P = new Float32Array(c * 3), W = new Float32Array(c * 4), K = new Float32Array(c * 4), C = new Uint8Array(c * 3), F = new Float32Array(c);
+      for (let i = 0; i < c; i++) { const o = (a + i) * STRIDE; P[i * 3] = v[o] - this.ox; P[i * 3 + 1] = v[o + 2] - base; P[i * 3 + 2] = this.oz - v[o + 1]; for (let k = 0; k < 4; k++) { W[i * 4 + k] = v[o + 3 + k]; K[i * 4 + k] = v[o + 7 + k]; } F[i] = v[o + 14]; for (let k = 0; k < 3; k++) C[i * 3 + k] = Math.min(255, Math.max(0, v[o + 11 + k])); }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('aW', new THREE.BufferAttribute(W, 4)); g.setAttribute('aK', new THREE.BufferAttribute(K, 4)); g.setAttribute('aC', new THREE.BufferAttribute(C, 3, true)); g.setAttribute('aG', new THREE.BufferAttribute(F, 1)); g.computeVertexNormals(); g.computeBoundingSphere();
       const m = new THREE.Mesh(g, this.mat); m.castShadow = m.receiveShadow = true; scene.add(m); this.meshes.push(m); this.raster(P, K, c);
     }
   }
