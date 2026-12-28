@@ -10,6 +10,8 @@ export const U = {
   uB0: { value: 30 }, uB1: { value: 500 },
   uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() }, uZen: { value: new THREE.Color() }, uHor: { value: new THREE.Color() }, uGlow: { value: new THREE.Color() },
   uHaze: { value: 4e-5 }, uTime: { value: 0 }, uNight: { value: 0 }, uGrow: { value: 0 }, uBase: { value: 0 },
+  uSea: { value: new THREE.Vector4(200, 110, 296, 0) },      // day of year, leaf-out day, peak autumn day, western species mix
+  uLand: { value: new THREE.Vector4(1, 0, 0, .7) },          // leaves on trees, dormant grass, autumn colour, share of trees that drop leaves
 };
 
 export const LAYERS = /* glsl */`

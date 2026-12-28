@@ -105,11 +105,12 @@
     </div>
     <div id="settings" hidden>
       <label>Time of day <output id="todO"></output><input type="range" id="tod" min="4" max="21" step=".05"></label>
-      <label>Month <output id="monO"></output><input type="range" id="mon" min="1" max="12" step="1"></label>
+      <label>Time of year <output id="monO"></output><input type="range" id="mon" min="1" max="12.5" step=".25"></label>
       <label>Haze <output id="hazeO"></output><input type="range" id="haze" min="0" max="100"></label>
       <label>Field of view <output id="fovO"></output><input type="range" id="fov" min="35" max="95"></label>
       <hr>
       <label class="tog"><span>Trees</span><input type="checkbox" id="sTrees" checked></label>
+      <label class="tog"><span>Mark likely dead trees<span id="deadN"></span></span><input type="checkbox" id="sDead"></label>
       <label class="tog"><span>Buildings</span><input type="checkbox" id="sBuildings" checked></label>
       <label class="tog"><span>Grass</span><input type="checkbox" id="sGrass" checked></label>
       <label class="tog"><span>Bare earth only</span><input type="checkbox" id="sBare"></label>

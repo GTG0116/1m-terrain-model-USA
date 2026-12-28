@@ -1,7 +1,7 @@
 // Coordinator worker: answers the same requests as the Python server, entirely inside the browser.
 import { D, merc } from './geo.js';
 import { dem, terrarium, basemap, photo, naipItems, link, demTile, demGrid, slopeTile, imgTile, info, each, ask } from './source.js';
-import { footprints, surfaces, evergreen, surveys, points, canvas } from './vector.js';
+import { footprints, streets, surfaces, evergreen, surveys, points, canvas } from './vector.js';
 import { dilate, resize } from './grid.js';
 
 const VERSION = 1, KEEP = 12, SMALL = (navigator.deviceMemory || 8) < 8, shelf = caches.open('one-meter-scenes').catch(() => null);
@@ -61,11 +61,11 @@ class Scene {
     });
   }
   objects() {
-    return this.keep('objects', async () => {
+    return this.keep('objects2', async () => {
       const ew = Math.max(8, Math.round(this.W / 30)), eh = Math.max(8, Math.round(this.H / 30)), notes = []; this.note('objects', 0, 'Looking for lidar');
       const lidar = (async () => { const ds = await surveys(this.b).catch(() => (notes.push('Lidar index unavailable'), [])); for (const d of ds.slice(0, 3)) { try { const r = await points(d.name, this.b, (f, m) => this.note('objects', f * .7, m)); if (r.n > .3 * this.W * this.H) return { d, r }; } catch { /* next survey */ } } return null; })();
-      const [g, s, F, ever, li] = await Promise.all([this.height(0).then(b => b.arrayBuffer()), this.small(), this.prints(), evergreen(this.b, ew, eh), lidar]), bm = Float32Array.from(await this.roofs(s.w, s.h), v => v / 255), sm = s.d.slice();
-      const loc = r => r.map(p => [(p[0] - this.b[0]) / this.k, (p[1] - this.b[1]) / this.k]), a = { k: this.k, W: this.W, H: this.H, g: new Float32Array(g), gw: this.gw, gh: this.gh, sm, sw: s.w, sh: s.h, bm, ever, ew, eh, fps: F.fps.map(f => ({ ...f, rings: f.rings.map(loc) })), notes: [...F.notes, ...notes], pts: li?.r.out || null, src: li ? { name: li.d.name, year: li.d.year, points: li.r.n } : null };
+      const [g, s, F, ever, past, street, li] = await Promise.all([this.height(0).then(b => b.arrayBuffer()), this.small(), this.prints(), evergreen(this.b, ew, eh), evergreen(this.b, ew, eh, 2011), streets(this.b).catch(() => []), lidar]), bm = Float32Array.from(await this.roofs(s.w, s.h), v => v / 255), sm = s.d.slice();
+      ever.forEach((v, i) => ever[i] = Math.max(v, past[i])); const loc = r => r.map(p => [(p[0] - this.b[0]) / this.k, (p[1] - this.b[1]) / this.k]), a = { k: this.k, W: this.W, H: this.H, g: new Float32Array(g), gw: this.gw, gh: this.gh, sm, sw: s.w, sh: s.h, bm, ever, ew, eh, roads: Float32Array.from(street, (v, i) => (v - this.b[i % 2]) / this.k), fps: F.fps.map(f => ({ ...f, rings: f.rings.map(loc) })), notes: [...F.notes, ...notes], pts: li?.r.out || null, src: li ? { name: li.d.name, year: li.d.year, points: li.r.n } : null };
       const w = await helper();
       try { return await new Promise((ok, no) => { w.onmessage = ({ data: m }) => { if (m.progress) this.note('objects', ...m.progress); else m.done ? ok(m.done) : no(new Error(m.error)); }; w.postMessage(a, [g, sm.buffer, bm.buffer, ever.buffer, ...(a.pts || []).flatMap(p => [p.p.buffer, p.f.buffer])]); }); } finally { self.postMessage({ end: w.key }); }
     });

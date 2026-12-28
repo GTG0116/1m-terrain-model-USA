@@ -1,6 +1,4 @@
-// Worker: lidar points -> individual trees and roof surfaces. Same method as server/lidar.py.
-import { ShapeUtils } from '../../vendor/three.core.js';
-import Delaunator from '../../vendor/delaunator.mjs';
+// Worker: lidar points -> individual trees and roof planes. Same method as server/lidar.py.
 import { nearest, box, gauss, dilate, erode, sample, resize, inRings, pct } from './grid.js';
 
 let seed = 3; const rnd = () => { seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
@@ -27,11 +25,28 @@ function heights(fr, blocks) {
   return { E, Y, h, c, N };
 }
 
-function trees(fr, pt, sm, sw, sh, ndvi, bm, ever, ew, eh) {
+/** Chance that each tree is dead: oddly thin for its type and height, and no live foliage in the summer photo. See server/lidar.py. */
+function deadChance(q) {
+  const { P, top, rad, con, gap, green, seen, lum, clear, wild } = q, out = new Float32Array(P), all = Array.from({ length: P }, (_, i) => i), tall = all.filter(i => top[i] > 5); if (!tall.length) return { out, judged: [false, false] };
+  const wide = Math.max(1.25, .52 * pct(tall.map(i => rad[i]), .5)), ok = tall.filter(i => seen[i] >= 12 && rad[i] > wide); if (ok.length < 20) return { out, judged: [false, false] };      // narrower than that is a lamp post or utility pole
+  const kind = i => con[i] > .5 ? 1 : 0, judged = [0, 1].map(t => { const g = ok.filter(i => kind(i) === t); return g.length >= 20 && (t === 1 || pct(g.map(i => green[i]), .5) > .24); });
+  const band = i => (top[i] < 9 ? 0 : top[i] < 15 ? 1 : top[i] < 23 ? 2 : 3) + 4 * kind(i), F = [[i => gap[i], 1, .06], [i => rad[i] / top[i], -1, .03], [i => green[i], -1, .05]], st = [];
+  for (let b = 0; b < 8; b++) { let g = ok.filter(i => band(i) === b); if (g.length < 40) g = ok.filter(i => kind(i) === (b > 3 ? 1 : 0)); if (g.length < 40) g = ok; st[b] = F.map(([f, , lo]) => { const v = g.map(f), m = pct(v, .5); return [m, Math.max(lo, 1.4826 * pct(v.map(x => Math.abs(x - m)), .5))]; }); }
+  const dim = .7 * pct(ok.map(i => lum[i]), .5);
+  for (const i of ok) {
+    if (!clear[i] || lum[i] < dim || !judged[kind(i)] || kind(i) && !judged[0] && !(wild[i] > .6)) continue; const z = F.map(([f, s], k) => s * (f(i) - st[band(i)][k][0]) / st[band(i)][k][1]); let thin = clamp(z[0], -1.5, 3) + .6 * clamp(z[1], -1.5, 2.5), brown = .5 * clamp(z[2], -2, 4) + clamp((.16 - green[i]) / .07, -3, 2);
+    if (con[i] > .5 && wild[i] > .6) { thin = Math.max(thin, (gap[i] - .3) / .05); brown = Math.max(brown, (.24 - green[i]) / .06); }                 // living evergreens are never this open or this grey
+    if (thin >= .8 && brown >= .3) out[i] = 1 / (1 + Math.exp(-1.5 * (Math.min(thin, 2.5) + Math.min(brown, 2.5) - 2.6)));
+  }
+  return { out, judged };
+}
+
+function trees(fr, pt, sm, sw, sh, ndvi, bm, ever, ew, eh, info) {
   const cell = fr.W * fr.H > 6.5e6 ? .75 : .6, W = Math.ceil(fr.W / cell), H = Math.ceil(fr.H / cell), n = W * H, { E, Y, h, c, N } = pt;
   let chm = new Float32Array(n); const at = i => clamp((fr.H - Y[i]) / cell | 0, 0, H - 1) * W + clamp(E[i] / cell | 0, 0, W - 1);
   for (let i = 0; i < N; i++) if (h[i] > .4 && h[i] < 95 && !NOT_TREE[c[i] & 127]) { const k = at(i); if (h[i] > chm[k]) chm[k] = h[i]; }
-  { const v = dilate(resize(ndvi, sw, sh, W, H), W, H, 5), b = resize(bm, sw, sh, W, H); for (let i = 0; i < n; i++) if (v[i] < .06 || b[i] > .3) chm[i] = 0; }
+  { const v = dilate(resize(ndvi, sw, sh, W, H), W, H, 5), b = resize(bm, sw, sh, W, H), m = new Float32Array(n), a = new Float32Array(n); for (let i = 0; i < N; i++) if (h[i] > 4 && h[i] < 95 && !NOT_TREE[c[i] & 127]) { const k = at(i); a[k]++; if (!(c[i] & 128)) m[k]++; }
+    const M = box(m, W, H, 5), A = box(a, W, H, 5); for (let i = 0; i < n; i++) if (v[i] < .06 && !(chm[i] > 4 && chm[i] < 45 && M[i] > .6 * Math.max(A[i], .12)) || b[i] > .3) chm[i] = 0; }     // dead trees are not green, so tall spots that split pulses stay
   { const l = box(Float32Array.from(chm, v => v > 1 ? 1 : 0), W, H, 3); for (let i = 0; i < n; i++) if (l[i] < .25) chm[i] = 0; }      // wires, birds, noise
   chm = erode(dilate(chm, W, H, 3), W, H, 3);                                                                                        // gaps between pulses
   const s = gauss(chm, W, H, 1), peak = new Uint8Array(n), BAND = [[.9, 4, .9], [4, 9, 1.4], [9, 16, 2], [16, 26, 2.6], [26, 99, 3.3]].map(([a, b, r]) => { const k = Math.max(1, Math.round(r / cell)), o = []; for (let y = -k; y <= k; y++) { const d = Math.round(k * Math.sqrt(1 - y * y / k / k)); for (let x = -d; x <= d; x++) if (x || y) o.push([x, y]); } o.sort((p, q) => p[0] ** 2 + p[1] ** 2 - q[0] ** 2 - q[1] ** 2); return [a, b, o]; });
@@ -46,17 +61,26 @@ function trees(fr, pt, sm, sw, sh, ndvi, bm, ever, ew, eh) {
   const own = new Int32Array(n), area = new Float32Array(P); { const { ix, d } = nearest(sd, W, H), far = (9 / cell) ** 2; for (let i = 0; i < n; i++) { if (d[i] >= far || chm[i] <= .5) continue; const p = id[ix[i]] - 1; if (chm[i] > .35 * top[p]) { own[i] = p + 1; area[p] += cell * cell; } } }
   // crown base: low percentile of the returns inside each crown
   const B = 40, hist = new Uint16Array(P * B), cnt = new Uint32Array(P); for (let i = 0; i < N; i++) if (h[i] > 1 && h[i] < 95) { const p = own[at(i)] - 1; if (p >= 0) { const b = p * B + clamp(h[i] / top[p] * B | 0, 0, B - 1); if (hist[b] < 65535) hist[b]++; cnt[p]++; } }
+  // share of pulses that pass through each crown, and how green it is in the photo
+  const seen = new Uint32Array(P), low = new Uint32Array(P), green = new Float32Array(P); for (let i = 0; i < N; i++) if (h[i] > -3 && h[i] < 95 && (c[i] & 127) !== 7 && (c[i] & 127) !== 18) { const p = own[at(i)] - 1; if (p >= 0) { seen[p]++; if (h[i] < Math.max(1, .2 * top[p])) low[p]++; } }
+  { const v = resize(ndvi, sw, sh, W, H); for (let i = 0; i < n; i++) if (own[i]) green[own[i] - 1] += v[i]; for (let p = 0; p < P; p++) green[p] /= Math.max(1, area[p] / cell / cell); }
   const ch = [0, 1, 2, 3].map(k => box(Float32Array.from({ length: sw * sh }, (_, i) => sm[i * 4 + k]), sw, sh, 5)), look = (a, w, hh, e, y) => sample(a, w, hh, e / fr.W * w - .5, (1 - y / fr.H) * hh - .5);
   const nir = [], pos = []; for (let p = 0; p < P; p++) { const e = (pi[p] + .5) * cell, y = fr.H - (pj[p] + .5) * cell; pos.push([e, y]); nir.push(look(ch[3], sw, sh, e, y)); }
-  const tall = nir.filter((_, p) => top[p] > 4), qs = tall.length > 50 ? [.2, .5, .8].map(q => pct(tall, q)) : null; let rows = [];
+  const tall = nir.filter((_, p) => top[p] > 4), qs = tall.length > 50 ? [.2, .5, .8].map(q => pct(tall, q)) : null; let rows = [], q = { P, top, rad: new Float32Array(P), con: new Float32Array(P), gap: Float32Array.from(seen, (s, p) => low[p] / Math.max(1, s)), green, seen, lum: new Float32Array(P), clear: new Uint8Array(P), wild: new Float32Array(P) }, k = Math.max(1, Math.round(1.8 / fr.W * sw)), nb = dilate(bm, sw, sh, 2 * k + 1);
   for (let p = 0; p < P; p++) {
-    if (!(top[p] > 1.1 && area[p] > .8)) continue; const [e, y] = pos[p], t = top[p], r = Math.min(Math.max(.45, Math.sqrt(area[p] / Math.PI) * 1.12), .5 * t + .8);
+    const [e, y] = pos[p], t = top[p], r = Math.min(Math.max(.45, Math.sqrt(area[p] / Math.PI) * 1.12), .5 * t + .8);
     let base = .2; if (cnt[p] > 8) { let a = 0, b = 0; const w = cnt[p] * .12; while (b < B - 1 && a + hist[p * B + b] < w) a += hist[p * B + b++]; base = (b + .5) / B; }
     let con = look(ever, ew, eh, e, y), sl = clamp((t / (2 * r) - 1.6) / 2.5, -.25, .35); if (qs) sl += clamp((qs[1] - nir[p]) / Math.max(12, qs[2] - qs[0]), -.6, .6) * .8; con = clamp(con + sl * (1 - Math.abs(2 * con - 1)), 0, 1);
-    rows.push([e, y, t, r, base, con, look(ch[0], sw, sh, e, y), look(ch[1], sw, sh, e, y), look(ch[2], sw, sh, e, y)]);
+    const rgb = [0, 1, 2].map(k => look(ch[k], sw, sh, e, y)); q.rad[p] = r; q.con[p] = con; q.lum[p] = (rgb[0] + rgb[1] + rgb[2]) / 3; q.clear[p] = look(nb, sw, sh, e, y) < .3; q.wild[p] = look(ever, ew, eh, e, y);
+    if (!(t > 1.1 && area[p] > .8) || t > 4 && r < 1.25 && green[p] < .1 || t > 25 && r < .13 * t && !q.clear[p]) continue;      // specks; lamp posts, utility poles, roof corners; echoes from the sides of tall buildings
+    rows.push([e, y, t, r, base, con, ...rgb, p]);
   }
+  const { out: dead, judged } = deadChance(q); info.judged = judged;
+  { const C = new Map(), key = (i, j) => i * 4096 + j, wood = p => q.con[p] > .5 && q.wild[p] > .6 && top[p] > 4; for (let p = 0; p < P; p++) if (wood(p)) { const k = key(pos[p][0] / 20 | 0, pos[p][1] / 20 | 0), v = C.get(k) || [0, 0]; v[0]++; v[1] += dead[p] > .5; C.set(k, v); }      // thin evergreens in a mostly dead stand
+    for (let p = 0; p < P; p++) if (wood(p) && q.gap[p] > .3 && dead[p] < .6) { let a = 0, b = 0; for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) { const v = C.get(key((pos[p][0] / 20 | 0) + i, (pos[p][1] / 20 | 0) + j)); if (v) { a += v[0]; b += v[1]; } } if (b / Math.max(8, a) > .3) dead[p] = .6; } }
+  rows.forEach(r => r[9] = dead[r[9]]);
   if (rows.length > 420000) rows = rows.sort((a, b) => b[2] - a[2]).slice(0, 420000);
-  const out = new Float32Array(rows.length * 9); rows.forEach((r, i) => out.set(r, i * 9)); return out;
+  const out = new Float32Array(rows.length * 10); rows.forEach((r, i) => out.set(r, i * 10)); return out;
 }
 
 /** No lidar: trees where the photo is green, dark and textured. Heights are estimates. */
@@ -64,8 +88,8 @@ function guess(fr, sm, W, H, ndvi, bm, ever, ew, eh) {
   const px = fr.W / W, n = W * H, lum = new Float32Array(n), gr = []; for (let i = 0; i < n; i++) { lum[i] = (sm[i * 4] + sm[i * 4 + 1] + sm[i * 4 + 2]) / 3; if (ndvi[i] > .1 && i % 7 === 0) gr.push(lum[i]); }
   if (!gr.length) return new Float32Array(0);
   const a = gauss(lum, W, H, 3 / px), tex = gauss(lum.map((v, i) => Math.abs(v - a[i])), W, H, 3 / px), sf = gauss(lum, W, H, 1.5 / px), cut = pct(gr, .45), ok = []; for (let i = 0; i < n; i++) if (ndvi[i] > .15 && sf[i] < cut && tex[i] > 5 && bm[i] < .2) ok.push(i);
-  const m = Math.min(250000, ok.length * px * px / 30 | 0), o = new Float32Array(m * 9), c = [0, 1, 2].map(k => box(Float32Array.from({ length: n }, (_, i) => sm[i * 4 + k]), W, H, 5)), nor = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
-  for (let t = 0; t < m; t++) { const i = ok[rnd() * ok.length | 0], E = (i % W + rnd()) * px, N = fr.H - ((i / W | 0) + rnd()) * px, h = clamp(11 + 3.5 * nor(), 3, 24); o.set([E, N, h, h * (.2 + .12 * rnd()), .1 + .3 * rnd(), sample(ever, ew, eh, E / fr.W * ew - .5, (1 - N / fr.H) * eh - .5), c[0][i], c[1][i], c[2][i]], t * 9); }
+  const m = Math.min(250000, ok.length * px * px / 30 | 0), o = new Float32Array(m * 10), c = [0, 1, 2].map(k => box(Float32Array.from({ length: n }, (_, i) => sm[i * 4 + k]), W, H, 5)), nor = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
+  for (let t = 0; t < m; t++) { const i = ok[rnd() * ok.length | 0], E = (i % W + rnd()) * px, N = fr.H - ((i / W | 0) + rnd()) * px, h = clamp(11 + 3.5 * nor(), 3, 24); o.set([E, N, h, h * (.2 + .12 * rnd()), .1 + .3 * rnd(), sample(ever, ew, eh, E / fr.W * ew - .5, (1 - N / fr.H) * eh - .5), c[0][i], c[1][i], c[2][i], 0], t * 10); }
   return o;
 }
 
@@ -125,9 +149,11 @@ function simplify(r, tol) {                      // Douglas-Peucker on a closed 
   return r.filter((_, i) => keep[i]);
 }
 const edge = (x, y, rings) => { let m = Infinity; for (const r of rings) for (let i = 0; i < r.length - 1; i++) { const X = r[i + 1][0] - r[i][0], Y = r[i + 1][1] - r[i][1], t = clamp(((x - r[i][0]) * X + (y - r[i][1]) * Y) / (X * X + Y * Y || 1e-9), 0, 1), d = (x - r[i][0] - t * X) ** 2 + (y - r[i][1] - t * Y) ** 2; if (d < m) m = d; } return Math.sqrt(m); };
-const densify = (r, step) => { const o = []; for (let i = 0; i < r.length - 1; i++) { const n = Math.max(1, Math.ceil(Math.hypot(r[i + 1][0] - r[i][0], r[i + 1][1] - r[i][1]) / step)); for (let k = 0; k < n; k++) o.push([r[i][0] + (r[i + 1][0] - r[i][0]) * k / n, r[i][1] + (r[i + 1][1] - r[i][1]) * k / n]); } return o; };
+/** Typical sunlit roof colour from the photo, ignoring overhanging leaves and shade. */
+function roofColor(px) { const c = px.filter(v => (v[3] - v[0]) / Math.max(1, v[3] + v[0]) < .14); if (c.length < 5) return [-1, -1, -1]; const l = c.map(v => v[0] + v[1] + v[2]), a = pct(l, .45), b = pct(l, .88), k = c.filter((_, i) => l[i] >= a && l[i] <= b); return [0, 1, 2].map(q => k.reduce((s, v) => s + v[q], 0) / Math.max(1, k.length)); }
 
-function buildings(fr, fps, pt) {
+/** Compact building records for scene/houses.js; the layout is described in server/lidar.py. */
+function buildings(fr, fps, pt, sm, sw, sh, roads) {
   const st = { total: 0, lidar: 0 }, out = [], G = 8, gw = (fr.W / G | 0) + 1, gh = (fr.H / G | 0) + 1; let start, ord;
   if (pt) {
     const { E, Y, h, c, N } = pt, want = new Uint8Array(gw * gh); for (const f of fps) { let a = Infinity, b = Infinity, x = -Infinity, y = -Infinity; for (const [p, q] of f.rings[0]) { a = Math.min(a, p); x = Math.max(x, p); b = Math.min(b, q); y = Math.max(y, q); } for (let j = Math.max(0, b / G | 0); j <= Math.min(gh - 1, y / G | 0); j++) for (let i = Math.max(0, a / G | 0); i <= Math.min(gw - 1, x / G | 0); i++) want[j * gw + i] = 1; }
@@ -151,25 +177,12 @@ function buildings(fr, fps, pt) {
         if (x.length >= 10) { const r = planesOf(x, y, z, kn, area < 900 ? .22 : .3, area < 600 ? 6 : 10); lab = r.lab; if (r.P.length) P = r.P; else zc = pct(z, .5); }
       } else if (!q.length && area > 40) return;                      // footprint without a structure at the lidar date
     }
-    st.total++; if (P || zc !== null) st.lidar++; const sd = rnd(), flat = !P || P.length === 1;
-    if (!P) { zc ??= gm + (f.height > 2 ? f.height : f.levels ? f.levels * 3.1 : area < 260 ? 4.2 : 6.5); P = [[0, 0, zc]]; }
-    let res = rings.map(r => r.slice(0, -1)), V, Z, T;
-    if (flat) { V = res.flat(); Z = V.map(p => P[0][0] * (p[0] - ce) + P[0][1] * (p[1] - cn) + P[0][2]); const c = res.map(r => r.map(p => ({ x: p[0], y: p[1], equals(o) { return o.x === this.x && o.y === this.y; } }))); T = ShapeUtils.triangulateShape(c[0], c.slice(1)).flat(); }
-    else {
-      const step = clamp(Math.sqrt(area / 90), 1.15, 4.5); res = rings.map(r => densify(r, step)); V = res.flat(); for (let v = bb[1] + step / 2; v < bb[3]; v += step) for (let u = bb[0] + step / 2; u < bb[2]; u += step) if (inRings(u, v, rings) && edge(u, v, rings) > .4 * step) V.push([u, v]);
-      const ok = []; lab.forEach((l, i) => l >= 0 && ok.push(i)); const X = Float32Array.from(ok, i => x[i]), Y = Float32Array.from(ok, i => y[i]), k2 = new KNN(X, Y); let lo = Infinity, hi = -Infinity; for (const v of z) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
-      Z = V.map(([u, v]) => { u -= ce; v -= cn; const q = k2.query(u, v, 9).map(i => ok[i]), ref = pct(q.map(i => z[i]), .5), vote = {}; for (const i of q) vote[lab[i]] = (vote[lab[i]] || 0) + 1; let best = Infinity, r = 0; for (const l in vote) { const p = P[l], c = p[0] * u + p[1] * v + p[2], s = Math.abs(c - ref) - .06 * vote[l]; if (s < best) { best = s; r = c; } } return clamp(r, lo - .5, hi + .6); });
-      const d = new Delaunator(Float64Array.from(V.flat())).triangles; T = []; for (let i = 0; i < d.length; i += 3) { const a = V[d[i]], b = V[d[i + 1]], c = V[d[i + 2]]; if (inRings((a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, rings)) T.push(d[i], d[i + 1], d[i + 2]); }
-    }
-    Z = Z.map(v => Math.max(v, g0 + 1.9)); const rim = res.reduce((s, r) => s + r.length, 0), wall = Z.slice(0, rim); let eave = pct(wall, .3) - gm;
-    let kind = (f.use === 'com' || area > 650 || eave > 11) && !(f.use === 'res' && area < 500) ? 1 : 0; if (area < 45 && eave < 4) kind = 2; if (kind === 1) eave = pct(wall, .85) - gm; kind += 10 * Math.floor(Math.max(0, eave) * 10);   // eave height travels with the wall type
-    const o = new Float32Array((T.length + rim * 6) * 7); let w = 0; const put = (p, h, u, v) => { o[w++] = p[0]; o[w++] = p[1]; o[w++] = h; o[w++] = u; o[w++] = v; o[w++] = kind; o[w++] = sd; };
-    for (let i = 0; i < T.length; i += 3) { let [a, b, c] = [T[i], T[i + 1], T[i + 2]]; if ((V[b][0] - V[a][0]) * (V[c][1] - V[a][1]) - (V[b][1] - V[a][1]) * (V[c][0] - V[a][0]) < 0) [a, c] = [c, a]; for (const q of [a, b, c]) put(V[q], Z[q], 0, -1); }
-    let s = 0; res.forEach((r, ri) => {
-      let zt = Z.slice(s, s + r.length); s += r.length; if ((area2(r) < 0) === (ri === 0)) { r = [...r].reverse(); zt = zt.reverse(); } let u = 0; const lo = g0 - 1, vv = h => h - gm + 1000;      // outer rings counter-clockwise, holes clockwise: walls face out
-      for (let i = 0; i < r.length; i++) { const j = (i + 1) % r.length, a = r[i], b = r[j], u1 = u + Math.hypot(b[0] - a[0], b[1] - a[1]); put(a, lo, u, vv(lo)); put(b, lo, u1, vv(lo)); put(b, zt[j], u1, vv(zt[j])); put(a, lo, u, vv(lo)); put(b, zt[j], u1, vv(zt[j])); put(a, zt[i], u, vv(zt[i])); u = u1; }
-    });
-    out.push(o);
+    st.total++; if (P || zc !== null) st.lidar++; const sd = rnd(); let tall = f.height, S = []; if (zc !== null && tall <= 2) tall = Math.min(zc - gm, area < 400 ? 7.5 : 400);      // returns but no clear roof, usually trees above: height only
+    if (P) { const ok = []; lab.forEach((l, i) => l >= 0 && ok.push(i)); const most = area < 600 ? 240 : 600, k = Math.max(1, ok.length / most); for (let i = 0; i < Math.min(most, ok.length); i++) { const p = ok[(i + rnd()) * k | 0] ?? ok[i]; S.push([x[p], y[p], z[p], lab[p]]); } }
+    let at = S; if (!at.length) { at = []; for (let i = 0; i < 400; i++) { const u = bb[0] + rnd() * (bb[2] - bb[0]), v = bb[1] + rnd() * (bb[3] - bb[1]); if (inRings(u, v, rings)) at.push([u - ce, v - cn]); } }
+    const px = at.map(([u, v]) => { const i = clamp((1 - (v + cn) / fr.H) * sh | 0, 0, sh - 1) * sw + clamp((u + ce) / fr.W * sw | 0, 0, sw - 1); return [sm[i * 4], sm[i * 4 + 1], sm[i * 4 + 2], sm[i * 4 + 3]]; }), roof = f.roof[0] >= 0 ? f.roof : roofColor(px);
+    let fx = 0, fy = 0, fd = 120 * 120; for (let i = 0; i < roads.length; i += 2) { const u = roads[i] - ce, v = roads[i + 1] - cn, d = u * u + v * v; if (d < fd) { fd = d; const m = Math.max(.01, Math.sqrt(d)); fx = u / m; fy = v / m; } }
+    const rs = rings.map(r => r.slice(0, -1).map(p => [p[0] - ce, p[1] - cn])), o = [0, ce, cn, gm, g0, sd, f.kind, tall, f.levels, f.shape, f.wall, ...f.color, ...roof, fx, fy, rs.length, P?.length || 0, S.length]; for (const r of rs) o.push(r.length, ...r.flat()); for (const p of P || []) o.push(...p); for (const p of S) o.push(...p); o[0] = o.length; out.push(Float32Array.from(o));
   });
   return { out, st };
 }
@@ -178,11 +191,10 @@ const answer = ({ data: a }) => {
   try {
     const fr = new Frame(a), sm = a.sm, n = a.sw * a.sh, nd = new Float32Array(n); for (let i = 0; i < n; i++) nd[i] = (sm[i * 4 + 3] - sm[i * 4]) / Math.max(1, sm[i * 4 + 3] + sm[i * 4]);
     const bm = dilate(a.bm, a.sw, a.sh, 3); let pt = null; if (a.pts) { say(.72, 'Measuring heights above ground'); pt = heights(fr, a.pts); }
-    say(.75, 'Finding individual trees'); const T = pt ? trees(fr, pt, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh) : guess(fr, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh), { out: list, st } = buildings(fr, a.fps, pt);
-    const gr = new Map(); for (const t of list) { const k = `${Math.floor(t[0] / 400)},${Math.floor(t[1] / 400)}`; gr.has(k) ? gr.get(k).push(t) : gr.set(k, [t]); }
-    const verts = list.reduce((s, t) => s + t.length / 7, 0), chunks = []; let v = 0; for (const l of gr.values()) { const c = l.reduce((s, t) => s + t.length / 7, 0); chunks.push([v, c]); v += c; }
-    let j = new TextEncoder().encode(JSON.stringify({ trees: T.length / 9, verts, chunks, buildings: st.total, buildings_lidar: st.lidar, notes: a.notes, lidar: a.src })); j = new Uint8Array([...j, ...new Array(-(j.length + 4) & 3).fill(32)]);
-    const buf = new ArrayBuffer(4 + j.length + T.length * 4 + verts * 28); new DataView(buf).setUint32(0, j.length, true); new Uint8Array(buf, 4).set(j); let o = 4 + j.length; new Float32Array(buf, o, T.length).set(T); o += T.length * 4; for (const l of gr.values()) for (const t of l) { new Float32Array(buf, o, t.length).set(t); o += t.length * 4; }
+    say(.75, 'Finding individual trees'); const info = {}, T = pt ? trees(fr, pt, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh, info) : guess(fr, sm, a.sw, a.sh, nd, bm, a.ever, a.ew, a.eh), { out: list, st } = buildings(fr, a.fps, pt, sm, a.sw, a.sh, a.roads);
+    const floats = list.reduce((s, t) => s + t.length, 0); let dead = 0; for (let i = 9; i < T.length; i += 10) dead += T[i] > .5;
+    let j = new TextEncoder().encode(JSON.stringify({ trees: T.length / 10, dead, dead_judged: info.judged || null, floats, buildings: st.total, buildings_lidar: st.lidar, notes: a.notes, lidar: a.src })); j = new Uint8Array([...j, ...new Array(-(j.length + 4) & 3).fill(32)]);
+    const buf = new ArrayBuffer(4 + j.length + T.length * 4 + floats * 4); new DataView(buf).setUint32(0, j.length, true); new Uint8Array(buf, 4).set(j); let o = 4 + j.length; new Float32Array(buf, o, T.length).set(T); o += T.length * 4; for (const t of list) { new Float32Array(buf, o, t.length).set(t); o += t.length * 4; }
     out.postMessage({ done: buf }, [buf]);
   } catch (e) { out.postMessage({ error: String(e?.stack || e) }); }
 };

@@ -28,16 +28,27 @@ const bounds = r => r.reduce((b, p) => [Math.min(b[0], p[0]), Math.min(b[1], p[1
 const area = r => { let s = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) s += (r[j][0] - r[0][0]) * (r[i][1] - r[0][1]) - (r[i][0] - r[0][0]) * (r[j][1] - r[0][1]); return Math.abs(s / 2); };
 const cross = (a, b, c, d) => { const s = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]); return s(a, b, c) * s(a, b, d) < 0 && s(c, d, a) * s(c, d, b) < 0; };
 const touch = (A, B) => { if (A[0].some(p => inRings(p[0], p[1], B)) || B[0].some(p => inRings(p[0], p[1], A))) return true; for (let i = 0; i < A[0].length - 1; i++) for (let j = 0; j < B[0].length - 1; j++) if (cross(A[0][i], A[0][i + 1], B[0][j], B[0][j + 1])) return true; return false; };
-const RES = new Set('house residential detached garage garages shed cabin semidetached_house terrace'.split(' ')), COM = new Set('commercial retail office industrial warehouse apartments hospital school university hotel civic public'.split(' '));
+// use codes and tag tables match server/vector.py
+const table = o => Object.fromEntries(Object.entries(o).flatMap(([v, ks]) => ks.split(' ').map(k => [k, +v])));
+const OSM_USE = table({ 0: 'house residential detached cabin semidetached_house terrace bungalow static_caravan farm', 6: 'garage garages shed hut greenhouse', 2: 'apartments dormitory hotel', 3: 'commercial retail office supermarket kiosk', 4: 'industrial warehouse barn farm_auxiliary stable hangar cowshed sty storage_tank', 5: 'hospital school university college civic public church chapel cathedral government fire_station train_station kindergarten' });
+const FEMA_USE = { Residential: 0, Commercial: 3, Industrial: 4, Agriculture: 4, Education: 5, Government: 5, Assembly: 5 }, SHAPES = { flat: 1, gabled: 2, hipped: 3, pyramidal: 3, skillion: 4, gambrel: 2, mansard: 3 }, WALLS = table({ 1: 'brick', 2: 'plaster stucco concrete cement_block', 3: 'metal steel', 4: 'stone sandstone limestone', 5: 'wood vinyl siding', 6: 'glass' });
+const COLORS = { white: [238, 236, 230], black: [45, 45, 46], gray: [140, 140, 138], grey: [140, 140, 138], red: [146, 82, 68], brown: [110, 78, 56], beige: [205, 188, 158], tan: [196, 170, 132], yellow: [214, 186, 112], blue: [92, 116, 146], green: [88, 112, 84], orange: [186, 104, 58], silver: [178, 180, 182], maroon: [96, 36, 36], cream: [232, 222, 196] }, NONE = [-1, -1, -1];
+const color = t => { t = (t || '').split(';')[0].trim().toLowerCase().replace(/light_?|dark_?/g, ''); if (Object.hasOwn(COLORS, t)) return COLORS[t]; let h = t.replace(/^#/, ''); if (h.length === 3) h = [...h].map(c => c + c).join(''); return t[0] === '#' && /^[0-9a-f]{6}$/.test(h) ? [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16)) : NONE; };
+const get = (t, k) => Object.hasOwn(t, k || '') ? t[k] : undefined;
+
+/** Points every few metres along public streets, so front doors can face them. */
+export async function streets(b) {
+  const o = []; for (const e of await osm(b)) { const h = e.tags?.highway; if (!get(ROAD, h) || h === 'service' || !(e.geometry?.length > 1)) continue; const r = ring(e.geometry); for (let i = 0; i < r.length - 1; i++) { const n = Math.max(1, Math.hypot(r[i + 1][0] - r[i][0], r[i + 1][1] - r[i][1]) / 8 | 0); for (let k = 0; k < n; k++) o.push(r[i][0] + (r[i + 1][0] - r[i][0]) * k / n, r[i][1] + (r[i + 1][1] - r[i][1]) * k / n); } } return o;
+}
 
 export async function footprints(b) {
-  const out = [], notes = []; const [o, f] = await Promise.allSettled([osm(b), arcgis('https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/USA_Structures_View/FeatureServer/0', b, 'HEIGHT,OCC_CLS', 'structures')]);
-  if (o.status === 'fulfilled') for (const e of o.value) { const t = e.tags || {}, k = t.building; if (!k || ['no', 'roof', 'carport'].includes(k)) continue; const num = v => parseFloat((v || '').split(';')[0].replace(/[^\d.]/g, '')) || 0; for (const r of polys(e)) out.push({ rings: r, use: RES.has(k) ? 'res' : COM.has(k) ? 'com' : '', height: num(t.height), levels: num(t['building:levels']) }); } else notes.push('OpenStreetMap unavailable');
+  const out = [], notes = []; const [o, f] = await Promise.allSettled([osm(b), arcgis('https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/USA_Structures_View/FeatureServer/0', b, 'HEIGHT,OCC_CLS,PRIM_OCC', 'structures2')]);
+  if (o.status === 'fulfilled') for (const e of o.value) { const t = e.tags || {}, k = t.building; if (!k || ['no', 'roof', 'carport'].includes(k)) continue; const num = v => parseFloat((v || '').split(';')[0].replace(/[^\d.]/g, '')) || 0; for (const r of polys(e)) out.push({ rings: r, kind: get(OSM_USE, k) ?? (['school', 'place_of_worship', 'library', 'townhall'].includes(t.amenity) ? 5 : t.shop || t.office ? 3 : -1), height: num(t.height), levels: num(t['building:levels']), shape: get(SHAPES, t['roof:shape']) || 0, wall: get(WALLS, t['building:material'] || t['building:cladding']) || 0, color: color(t['building:colour']), roof: color(t['roof:colour']) }); } else notes.push('OpenStreetMap unavailable');
   if (f.status === 'fulfilled') {
     const C = 200, grid = new Map(); out.forEach(q => { q.b = bounds(q.rings[0]); for (let i = Math.floor(q.b[0] / C); i <= Math.floor(q.b[2] / C); i++) for (let j = Math.floor(q.b[1] / C); j <= Math.floor(q.b[3] / C); j++) { const k = i + ',' + j; grid.has(k) ? grid.get(k).push(q) : grid.set(k, [q]); } });
-    for (const g of f.value) { const occ = g.properties.OCC_CLS || '', use = occ === 'Residential' ? 'res' : ['', 'Unclassified', 'Agriculture'].includes(occ) ? '' : 'com'; for (const p of parts(g.geometry)) { const c = bounds(p[0]), hit = new Set(); for (let i = Math.floor(c[0] / C); i <= Math.floor(c[2] / C); i++) for (let j = Math.floor(c[1] / C); j <= Math.floor(c[3] / C); j++) for (const q of grid.get(i + ',' + j) || []) if (!hit.has(q) && q.b[0] < c[2] && q.b[2] > c[0] && q.b[1] < c[3] && q.b[3] > c[1] && touch(q.rings, p)) hit.add(q); if (hit.size) hit.forEach(q => q.use ||= use); else out.push({ rings: p, use, height: g.properties.HEIGHT || 0, levels: 0 }); } }
+    for (const g of f.value) { let kind = get(FEMA_USE, g.properties.OCC_CLS) ?? -1; if (!kind && /Multi|Dormitor|Hotel/.test(g.properties.PRIM_OCC || '')) kind = 2; for (const p of parts(g.geometry)) { const c = bounds(p[0]), hit = new Set(); for (let i = Math.floor(c[0] / C); i <= Math.floor(c[2] / C); i++) for (let j = Math.floor(c[1] / C); j <= Math.floor(c[3] / C); j++) for (const q of grid.get(i + ',' + j) || []) if (!hit.has(q) && q.b[0] < c[2] && q.b[2] > c[0] && q.b[1] < c[3] && q.b[3] > c[1] && touch(q.rings, p)) hit.add(q); if (hit.size) hit.forEach(q => { if (q.kind < 0) q.kind = kind; }); else out.push({ rings: p, kind, height: g.properties.HEIGHT || 0, levels: 0, shape: 0, wall: 0, color: NONE, roof: NONE }); } }
   } else notes.push('FEMA USA Structures unavailable');
-  return { fps: out.filter(q => area(q.rings[0]) > 12).map(({ rings, use, height, levels }) => ({ rings, use, height, levels })), notes };
+  return { fps: out.filter(q => area(q.rings[0]) > 12).map(({ b, ...q }) => q), notes };
 }
 
 const ROAD = { motorway: 15, trunk: 13, primary: 12, secondary: 11, tertiary: 9.5, residential: 8, unclassified: 7.5, living_street: 7, service: 4.5, motorway_link: 7, trunk_link: 7, primary_link: 7, secondary_link: 7, tertiary_link: 7 };
@@ -63,10 +74,10 @@ export async function surfaces(b, w, h, k) {
 }
 
 /** Chance that a tree is a conifer, from NLCD land cover. */
-export async function evergreen(b, w, h) {
+export async function evergreen(b, w, h, year = 2021) {
   const none = () => new Float32Array(w * h).fill(.3);
   try {
-    const im = await work('img', { url: `https://www.mrlc.gov/geoserver/mrlc_display/NLCD_2021_Land_Cover_L48/wms?service=WMS&version=1.1.1&request=GetMap&layers=NLCD_2021_Land_Cover_L48&srs=EPSG:3857&format=image/png&bbox=${b.map(v => v.toFixed(1))}&width=${w}&height=${h}` });
+    const im = await work('img', { url: `https://www.mrlc.gov/geoserver/mrlc_display/NLCD_${year}_Land_Cover_L48/wms?service=WMS&version=1.1.1&request=GetMap&layers=NLCD_${year}_Land_Cover_L48&srs=EPSG:3857&format=image/png&bbox=${b.map(v => v.toFixed(1))}&width=${w}&height=${h}` });
     if (im?.w !== w || im.h !== h) return none(); const P = [[104, 171, 95, .04], [28, 95, 44, .95], [181, 197, 143, .5]], U = [[221, 201, 201], [216, 147, 130], [237, 0, 0], [171, 0, 0]], d = (i, c) => (im.d[i * 4] - c[0]) ** 2 + (im.d[i * 4 + 1] - c[1]) ** 2 + (im.d[i * 4 + 2] - c[2]) ** 2, known = new Uint8Array(w * h), o = new Float32Array(w * h); let any = false;
     for (let i = 0; i < o.length; i++) for (const c of P) if (d(i, c) < 300) { known[i] = 1; o[i] = c[3]; any = true; } if (!any) return none();
     const { ix } = nearest(known, w, h), r = o.slice(); for (let i = 0; i < o.length; i++) if (!known[i]) { const n = o[ix[i]]; r[i] = U.some(c => d(i, c) < 900) ? .1 + .2 * n : .1 + .8 * n; } return r;                 // yards are mostly broadleaf; other cells follow the nearest forest

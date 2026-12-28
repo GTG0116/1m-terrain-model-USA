@@ -75,7 +75,7 @@ export class Terrain {
         wp -= fract(gi * .5) * 2. * st * mk;
         vec3 pos = vec3(wp.x, hAt(wp), wp.y), nrm = vec3(0., 1., 0.);`,
       fPars: /* glsl */`
-        uniform sampler2D tC0, tC1, tC2, tN0, tN1, tN2, tMask, tCan, tNoise; uniform vec2 uC0; uniform float uBare;
+        uniform sampler2D tC0, tC1, tC2, tN0, tN1, tN2, tMask, tCan, tNoise; uniform vec2 uC0; uniform float uBare; uniform vec4 uLand;
         vec3 Nw; float water = 0., aoC = 1.;
         vec3 cubic(sampler2D t, vec2 uv, vec2 s){
           vec2 q = uv * s - .5, f = fract(q), i = floor(q) + .5, f2 = f * f, f3 = f2 * f;
@@ -93,7 +93,7 @@ export class Terrain {
         vec3 col = mix(mix(c2, c1, w1), c0, w0);
         vec2 nx = mix(mix(texture2D(tN2, u2).rg, texture2D(tN1, u1).rg, w1), texture2D(tN0, u0).rg, w0);
         Nw = vec3(nx.x, sqrt(max(.02, 1. - dot(nx, nx))), nx.y);
-        vec4 mk = texture2D(tMask, u0) * w0; float can = texture2D(tCan, u0).r * w0;
+        vec4 mk = texture2D(tMask, u0) * w0; vec2 cv = texture2D(tCan, u0).rg * w0; float can = cv.r, gone = cv.g * (1. - uLand.x) * (1. - uBare);
         water = smoothstep(.45, .75, mk.b); float paved = mk.r * (1. - water);
         float near = 1. - smoothstep(12., 170., dist), close = 1. - smoothstep(6., 45., dist);
         vec4 n1 = texture2D(tNoise, p * .31), n2 = texture2D(tNoise, p * .043), n3 = texture2D(tNoise, p * 1.73);
@@ -104,12 +104,17 @@ export class Terrain {
           vec4 s3 = texture2D(tNoise, vW.zy * 1.1) * aw.x + texture2D(tNoise, vW.xy * 1.1) * aw.z + n3 * aw.y;
           n1 = mix(n1, s1, steep); n3 = mix(n3, s3, steep);
         }
+        { // seasons on the ground: dormant grass, and turning or bare woods beyond the modelled trees
+          float gl = dot(col, vec3(.3, .59, .11)), grn = smoothstep(-.02, .14, (col.g - max(col.r, col.b)) / (gl + .01)) * (1. - water) * (1. - paved), lawn = smoothstep(.028, .085, gl);
+          vec3 away = mix(col, gl * mix(vec3(1.18, 1., .84), vec3(1.75, .95, .3), uLand.z), max(uLand.z * .75, 1. - uLand.x) * uLand.w * .8 * (1. - lawn));
+          col = mix(col, mix(away, gl * vec3(1.3, 1.07, .68) * 1.12, uLand.y * .8 * lawn), grn);
+        }
         float amt = mix(1., .3, paved) * (1. - water);
         float grain = (n1.g - .5) * .55 + (n3.g - .5) * .5 * close + (n1.b - .5) * .5 + (n2.r - .5) * .35;
         col *= max(.25, 1. + near * amt * grain * (1. + steep * .5));
-        float fl = can * near * (1. - uBare) * (1. - paved);
-        col = mix(col, vec3(.085, .064, .042) * (.55 + n1.b * .7 + n3.g * .5) + col * .22, fl * .7);   // leaf litter under real canopy
-        aoC = 1. - can * .5 * (1. - uBare) * (1. - smoothstep(150., 700., dist));
+        float fl = max(can * near, gone) * (1. - uBare) * (1. - paved);
+        col = mix(col, vec3(.085, .064, .042) * (.55 + n1.b * .7 + n3.g * .5) + col * .22, fl * mix(.7, .88, gone));   // leaf litter under real canopy
+        aoC = 1. - (can - gone * .75) * .5 * (1. - uBare) * (1. - smoothstep(150., 700., dist));
         Nw = normalize(Nw + near * amt * vec3(n1.r - n1.b, 0., n1.a - n1.g) * (.32 + steep * .7) + close * amt * vec3(n3.r - n3.g, 0., n3.b - n3.a) * .28);
         float l = dot(col, vec3(.3, .59, .11)), sh = max(1. - smoothstep(.015, .11, l), smoothstep(.02, .3, (col.b - col.r) / (l + .02)) * (1. - smoothstep(.09, .24, l))); col = mix(col, (l * 1.55 + .006) * vec3(1.06, 1.02, .76), sh * .75 * (1. - water));  // lift bluish shadows baked into the photo
         l = dot(col, vec3(.3, .59, .11)); col = max(vec3(0.), mix(vec3(l), col, 1.14));
