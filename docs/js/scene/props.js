@@ -8,9 +8,9 @@ const clamp = (v, a, b) => v < a ? a : v > b ? b : v, UP = [0, 1, 0], add = (a, 
 const STEEL = [168, 172, 174], DARK = [52, 55, 58], WOOD = [104, 84, 66], CONC = [176, 172, 163], WHITE = [226, 226, 222], BLACK = [26, 27, 28], YEL = [214, 160, 28], RED = [176, 28, 32], GREEN = [54, 82, 48];
 /** Glow codes: 1 lamp, 2 red, 3 amber, 4 green signal (plus a phase below 1), 6 aircraft warning light. */
 class Kit {
-  constructor() { this.t = new Map(); this.glow = 0; }
+  constructor() { this.t = new Map(); this.glow = 0; this.own = 0; }
   at(x, z) { const k = Math.floor(x / 400) + ',' + Math.floor(z / 400); this.o = this.t.get(k); this.o || this.t.set(k, this.o = []); }
-  tri(a, b, c, k) { for (const p of [a, b, c]) this.o.push(p[0], p[1], p[2], k[0], k[1], k[2], this.glow); }
+  tri(a, b, c, k) { for (const p of [a, b, c]) this.o.push(p[0], p[1], p[2], k[0], k[1], k[2], this.glow, this.own); }
   quad(a, b, c, d, k) { this.tri(a, b, c, k); this.tri(a, c, d, k); }
   /** Box about a centre with half sizes along x-axis dir X, up, and the third axis. */
   box(p, X, hx, hy, hz, k, Y = UP) { const Z = cross(X, Y), v = (a, b, c) => [p[0] + X[0] * a * hx + Y[0] * b * hy + Z[0] * c * hz, p[1] + X[1] * a * hx + Y[1] * b * hy + Z[1] * c * hz, p[2] + X[2] * a * hx + Y[2] * b * hy + Z[2] * c * hz]; for (const s of [-1, 1]) { this.quad(v(s, -1, -1), v(s, 1, -1), v(s, 1, 1), v(s, -1, 1), k); this.quad(v(-1, s, -1), v(1, s, -1), v(1, s, 1), v(-1, s, 1), k); this.quad(v(-1, -1, s), v(1, -1, s), v(1, 1, s), v(-1, 1, s), k); } }
@@ -27,10 +27,10 @@ export const NAMES = { signal: 'Traffic light', stop: 'Stop sign', yield: 'Yield
 
 export class Props {
   constructor(scene, street, meta, H, base, roofs) {
-    this.scene = scene; this.meshes = []; this.labels = []; this.H = H; this.roofs = roofs; const K = new Kit(), W = meta.W / 2, D = meta.H / 2, X = (e, n) => [e - W, 0, D - n], G = (e, n) => H.at(e - W, D - n), top = [], wires = [];
+    this.scene = scene; this.meshes = []; this.labels = []; this.list = []; this.spans = []; this.H = H; this.roofs = roofs; const K = new Kit(), W = meta.W / 2, D = meta.H / 2, X = (e, n) => [e - W, 0, D - n], G = (e, n) => H.at(e - W, D - n), top = [], wires = [];
     const label = (p, y, t, r) => this.labels.push({ p: new THREE.Vector3(p[0], y, p[2]), t, r });
     for (const q of street.props) {
-      const p = X(q.x, q.y); p[1] = H.at(p[0], p[2]); K.at(p[0], p[2]); const d = unit([q.dx || 0, 0, -(q.dy || 0)]), rt = cross(d, UP), rise = (h, a = 0, b = 0) => [p[0] + d[0] * a + rt[0] * b, p[1] + h, p[2] + d[2] * a + rt[2] * b], h = q.h || 0; let at = h;
+      const p = X(q.x, q.y); p[1] = H.at(p[0], p[2]); K.at(p[0], p[2]); this.list.push({ k: q.k, x: p[0], y: p[1], z: p[2], h: q.h || 3 }); const me = this.list.length - 1; K.own = me + 1; const d = unit([q.dx || 0, 0, -(q.dy || 0)]), rt = cross(d, UP), rise = (h, a = 0, b = 0) => [p[0] + d[0] * a + rt[0] * b, p[1] + h, p[2] + d[2] * a + rt[2] * b], h = q.h || 0; let at = h;
       if (q.k === 'signal') {
         K.tube(rise(0), rise(h), .15, .11, 8, STEEL, 1); K.box(rise(.1), d, .3, .12, .3, CONC); const yA = h - .5; K.tube(rise(yA), rise(yA + .35, 0, -q.L), .09, .05, 6, STEEL);
         const head = (a, y) => { const c = rise(y, 0, a), f = add(c, d, -.13); K.box(c, rt, .19, .53, .11, YEL); K.box(add(c, d, .02), rt, .33, .68, .012, BLACK); [2, 3, 4].forEach((g, i) => { const l = add(f, UP, .34 - .34 * i); K.glow = 0; K.disc(add(l, d, .005), d, .145, 10, BLACK); K.glow = g + q.ph * .9; K.disc(l, d, .12, 10, g === 2 ? [90, 16, 14] : g === 3 ? [92, 62, 10] : [12, 74, 44]); K.glow = 0; }); };
@@ -51,7 +51,7 @@ export class Props {
         else {
           if (ty === 'monopole') { const r = clamp(h * .013, .22, .8); K.tube(rise(0), rise(h), r, r * .5, 12, [178, 182, 184], 1); if (h > 14) { panels(h - 1.3, 1.7); if (h > 26) panels(h - 5, 1.6); } if (h > 36) panels(h - 8.6, 1.5); K.tube(rise(h), rise(h + 2), .03, .01, 4, STEEL); }
           else if (ty === 'lattice') { const w = clamp(h * .055, 1, 5); K.lattice(p, h, w, .55, STEEL, .08); panels(h - 1.4, 1.9); panels(h - 6, 2.1); K.lathe(rise(h * .7, w * .55), [[.05, 0], [.8, .3], [.85, .9], [.8, 1.5], [.05, 1.8]], 10, WHITE); K.tube(rise(h), rise(h + 3), .05, .02, 5, STEEL); }
-          else { K.lattice(p, h, .5, .5, [186, 92, 72], .05); for (let a = 0; a < 3; a++) for (let t = 1; t < 4; t++) { const o = [Math.cos(a * 2.0944), 0, Math.sin(a * 2.0944)], g = add(p, o, h * (t > 1 ? .62 : .36)); g[1] = H.at(g[0], g[2]); wires.push([rise(h * t / 3.15), g, 0]); } panels(h * .3, 1.4); }
+          else { K.lattice(p, h, .5, .5, [186, 92, 72], .05); for (let a = 0; a < 3; a++) for (let t = 1; t < 4; t++) { const o = [Math.cos(a * 2.0944), 0, Math.sin(a * 2.0944)], g = add(p, o, h * (t > 1 ? .62 : .36)); g[1] = H.at(g[0], g[2]); wires.push([rise(h * t / 3.15), g, 0, me, me]); } panels(h * .3, 1.4); }
           if (h > 45) { K.glow = 6; K.lathe(rise(h + .1), [[.12, 0], [.2, .15], [.2, .4], [.02, .5]], 7, [200, 40, 30]); K.glow = 0; }
           if (q.fcc && h > 14) { const c = rise(0, 4.2); c[1] = H.at(c[0], c[2]) + 1.2; K.box(c, d, 1.1, 1.3, 1.6, [168, 166, 158]); for (let i = 0; i < 16; i++) { const F = j => { const s = j / 4 | 0, f = j % 4 / 2 - 1, a = [[f, -1], [1, f], [-f, 1], [-1, -f]][s % 4], o = rise(0, a[0] * 7, a[1] * 7); o[1] = H.at(o[0], o[2]); return o; }, a = F(i), b = F((i + 1) % 16); K.tube(a, add(a, UP, 2.1), .035, .035, 4, STEEL); for (const y of [.15, 1.1, 2]) K.tube(add(a, UP, y), add(b, UP, y), .014, .014, 3, STEEL); } }
         }
@@ -67,8 +67,9 @@ export class Props {
       else if (q.k === 'bus') { K.tube(rise(0), rise(2.7), .03, .03, 5, STEEL); K.box(rise(2.4), d, .015, .28, .2, [28, 78, 150]); at = 2.9; }
       const t = q.k === 'tower' ? (q.fcc ? 'Cell or radio tower' : q.src === 'lidar' ? 'Tall mast or light (found by lidar)' : NAMES.tower) + (q.ty === 'roof' ? ' on roof' : '') : NAMES[q.k]; label(p, p[1] + at + .6, q.name ? `${t}: ${q.name}` : t, q.k === 'tower' || q.k === 'pylon' || q.k === 'watertower' || q.k === 'turbine' ? 1500 : q.k === 'signal' ? 220 : 90);
     }
+    K.own = 0;
     // ---- wires between poles, sagging
-    for (const [i, j] of street.wires) { const a = street.props[i], b = street.props[j]; if (!a?.tie || !b?.tie) continue; const pt = (q, t) => { const g = X(q.x, q.y), r = cross(unit([q.dx, 0, -q.dy]), UP); return [g[0] + r[0] * t[1] * q.sg, G(q.x, q.y) + t[0], g[2] + r[2] * t[1] * q.sg]; }; a.sg = 1; b.sg = a.dx * b.dx + a.dy * b.dy < 0 ? -1 : 1; const n = Math.min(a.tie.length, b.tie.length); for (let k = 0; k < n; k++) wires.push([pt(a, a.tie[k]), pt(b, b.tie[k]), 1]); }
+    for (const [i, j] of street.wires) { const a = street.props[i], b = street.props[j]; if (!a?.tie || !b?.tie) continue; const pt = (q, t) => { const g = X(q.x, q.y), r = cross(unit([q.dx, 0, -q.dy]), UP); return [g[0] + r[0] * t[1] * q.sg, G(q.x, q.y) + t[0], g[2] + r[2] * t[1] * q.sg]; }; a.sg = 1; b.sg = a.dx * b.dx + a.dy * b.dy < 0 ? -1 : 1; const n = Math.min(a.tie.length, b.tie.length); for (let k = 0; k < n; k++) wires.push([pt(a, a.tie[k]), pt(b, b.tie[k]), 1, i, j]); }
 
     for (const w of street.ways) {
       const st = stations(w.p, null, w.k === 'steps' ? .1 : 2.4).filter(s => s.x > 1 && s.y > 1 && s.x < meta.W - 1 && s.y < meta.H - 1); if (st.length < 2) continue; const q = st.map(s => { const p = X(s.x, s.y); p[1] = H.at(p[0], p[2]); return { p, s, d: [s.dx, 0, -s.dy] }; }); K.at(q[0].p[0], q[0].p[2]); const len = st[st.length - 1].v - st[0].v;
@@ -97,23 +98,30 @@ export class Props {
     }
     { const seen = []; for (const r of street.roads) { if (!r.name || r.c < 4 || r.c > 9) continue; const st = stations(r.p, r.z, 60).filter(s => s.x > 5 && s.y > 5 && s.x < meta.W - 5 && s.y < meta.H - 5), m = st[st.length >> 1]; if (!m || seen.some(o => o[0] === r.name && Math.hypot(o[1] - m.x, o[2] - m.y) < 220)) continue; seen.push([r.name, m.x, m.y]); const p = X(m.x, m.y); label(p, (m.z !== undefined ? m.z - base : H.at(p[0], p[2])) + 2.2, r.name, 450); } }
 
+    // two texels per object: foot of it and power off; lean, direction, moment it failed, height of the break
+    const rows = Math.max(1, Math.ceil(this.list.length * 2 / 256)); this.state = new THREE.DataTexture(new Float32Array(256 * rows * 4), 256, rows, THREE.RGBAFormat, THREE.FloatType); this.list.forEach((q, i) => this.state.image.data.set([q.x, q.y, q.z, 0], i * 8)); this.state.needsUpdate = true; const ex = { tPd: { value: this.state } };
+    const vPars = 'attribute vec3 aC; attribute float aG, aO; varying vec3 vC; varying float vG; uniform highp sampler2D tPd;', vPre = `vec3 pos = position, nrm = normal; vC = aC; vG = aG; if (aO > .5) { int i = int(aO - .5) * 2; vec4 a = texelFetch(tPd, ivec2(i % 256, i / 256), 0), b = texelFetch(tPd, ivec2(i % 256 + 1, i / 256), 0); if (a.w > .5 && vG < 6.) vG = 0.;
+        vec3 o = a.xyz + vec3(0., b.w, 0.), r = pos - o; if (b.x > 0. && r.y > -.02) { float k = clamp((uTime - b.z) / 1.5, 0., 1.), th = b.x * k * k, c = cos(th), s = sin(th); vec3 f = vec3(cos(b.y), 0., sin(b.y)); float m = dot(r, f); pos += f * (m * c + r.y * s - m) + vec3(0., r.y * c - m * s - r.y, 0.); pos.y = max(pos.y, hAt(pos.xz) + .04); } }`;
+    this.dm = patch(new THREE.MeshDepthMaterial({ side: THREE.DoubleSide }), { key: 'propsdepth', vPars, vPre }, ex);
     this.mat = patch(new THREE.MeshLambertMaterial({ flatShading: true, side: THREE.DoubleSide }), {
-      key: 'props', vPars: 'attribute vec3 aC; attribute float aG; varying vec3 vC; varying float vG;', vPre: 'vec3 pos = position, nrm = normal; vC = aC; vG = aG;', fPars: 'varying vec3 vC; varying float vG;', fColor: 'diffuseColor.rgb = vC * vC;',
+      key: 'props', vPars, vPre, fPars: 'varying vec3 vC; varying float vG;', fColor: 'diffuseColor.rgb = vC * vC;',
       fOut: /* glsl */`if (vG > .5) { float g = floor(vG + .001), ph = (vG - g) / .9, t = fract(uTime / 36. + ph); vec3 e = vec3(0.);
         if (g == 1.) e = vec3(1., .82, .55) * 2.4 * uNight; else if (g == 2.) e = vec3(1.6, .06, .03) * step(.5, t); else if (g == 3.) e = vec3(1.5, .7, .03) * step(.42, t) * step(t, .5); else if (g == 4.) e = vec3(.03, 1.3, .55) * step(t, .42); else e = vec3(2.2, .08, .05) * (.15 + step(fract(uTime * .5), .45)) * (.35 + uNight); outgoingLight += e; }`,
-    });
+    }, ex);
     for (const o of K.t.values()) {
-      const n = o.length / 7, P = new Float32Array(n * 3), C = new Uint8Array(n * 3), L = new Float32Array(n); for (let i = 0; i < n; i++) { for (let k = 0; k < 3; k++) { P[i * 3 + k] = o[i * 7 + k]; C[i * 3 + k] = Math.min(255, o[i * 7 + 3 + k]); } L[i] = o[i * 7 + 6]; }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('aC', new THREE.BufferAttribute(C, 3, true)); g.setAttribute('aG', new THREE.BufferAttribute(L, 1)); g.computeVertexNormals(); g.computeBoundingSphere(); const m = new THREE.Mesh(g, this.mat); m.castShadow = m.receiveShadow = true; scene.add(m); this.meshes.push(m);
+      const n = o.length / 8, W8 = new Float32Array(n), P = new Float32Array(n * 3), C = new Uint8Array(n * 3), L = new Float32Array(n); for (let i = 0; i < n; i++) { for (let k = 0; k < 3; k++) { P[i * 3 + k] = o[i * 8 + k]; C[i * 3 + k] = Math.min(255, o[i * 8 + 3 + k]); } L[i] = o[i * 8 + 6]; W8[i] = o[i * 8 + 7]; }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('aC', new THREE.BufferAttribute(C, 3, true)); g.setAttribute('aG', new THREE.BufferAttribute(L, 1)); g.setAttribute('aO', new THREE.BufferAttribute(W8, 1)); g.computeVertexNormals(); g.computeBoundingSphere(); const m = new THREE.Mesh(g, this.mat); m.castShadow = m.receiveShadow = true; m.customDepthMaterial = this.dm; scene.add(m); this.meshes.push(m);
     }
     if (wires.length) {
-      const P = [], T = [], sd = []; for (const [a, b, sag] of wires) { const L = Math.hypot(...sub(b, a)), n = sag ? 10 : 1, f = t => { const p = add(a, sub(b, a), t); p[1] -= sag * L * .028 * 4 * t * (1 - t); return p; }; for (let i = 0; i < n; i++) { const p = f(i / n), q = f((i + 1) / n), d = unit(sub(q, p)); for (const [v, s] of [[p, -1], [q, -1], [q, 1], [p, -1], [q, 1], [p, 1]]) { P.push(...v); T.push(...d); sd.push(s); } } }
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(T, 3)); g.setAttribute('aS', new THREE.Float32BufferAttribute(sd, 1));
+      const P = [], T = [], sd = []; for (const [a, b, sag, wi, wj] of wires) { this.spans.push({ a, b, i: wi, j: wj, start: sd.length, broken: false }); const L = Math.hypot(...sub(b, a)), n = sag ? 10 : 1, f = t => { const p = add(a, sub(b, a), t); p[1] -= sag * L * .028 * 4 * t * (1 - t); return p; }; for (let i = 0; i < n; i++) { const p = f(i / n), q = f((i + 1) / n), d = unit(sub(q, p)); for (const [v, s] of [[p, -1], [q, -1], [q, 1], [p, -1], [q, 1], [p, 1]]) { P.push(...v); T.push(...d); sd.push(s); } } }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(T, 3)); g.setAttribute('aS', new THREE.Float32BufferAttribute(sd, 1)); g.setAttribute('aX', new THREE.BufferAttribute(new Float32Array(sd.length).fill(1e9), 1)); this.spans.forEach((s, i) => s.end = this.spans[i + 1]?.start ?? sd.length);
       // never thinner than about a pixel; the missing width becomes transparency
-      this.wm = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, transparent: true, depthWrite: false }), { key: 'wire', vPars: 'attribute float aS; varying float vO;', vPre: 'vec3 vv = position - cameraPosition; float wd = length(vv), ww = max(.012, wd * .00055); vO = .012 / ww; vec3 pos = position + normalize(cross(normal, vv / wd) + 1e-6) * ww * aS, nrm = vec3(0., 1., 0.);', fPars: 'varying float vO;', fColor: 'diffuseColor = vec4(.018, .018, .02, clamp(vO * 1.6, .12, 1.));' });
+      this.wm = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, transparent: true, depthWrite: false }), { key: 'wire', snow: '0.', wet: '0.', gloss: '0.', vPars: 'attribute float aS, aX; varying float vO;', vPre: 'vec3 wp0 = position; if (uTime > aX) { float k = min(1., (uTime - aX) / 1.2), gy = hAt(wp0.xz) + .05; wp0.y = max(gy, mix(wp0.y, gy, k * k)); } vec3 vv = wp0 - cameraPosition; float wd = length(vv), wi = .012 + band(position.y).w * .001, ww = max(wi, wd * .00055); vO = wi / ww; vec3 pos = wp0 + normalize(cross(normal, vv / wd) + 1e-6) * ww * aS, nrm = vec3(0., 1., 0.);', fPars: 'varying float vO;', fColor: 'diffuseColor = vec4(.018, .018, .02, clamp(vO * 1.6, .12, 1.));' });
       this.wires = new THREE.Mesh(g, this.wm); this.wires.frustumCulled = false; this.wires.renderOrder = 2; scene.add(this.wires);
     }
   }
+  /** Lets a wire fall at time t (a huge t hangs it back up). */
+  drop(i, t) { const s = this.spans[i], a = this.wires.geometry.attributes.aX; a.array.fill(t, s.start, s.end); a.needsUpdate = true; }
   /** True when no roof or hill stands between the camera and a point. */
   clear(c, p) { const d = p.distanceTo(c), n = Math.min(70, Math.ceil(d / 2.5)); for (let i = 1; i < n; i++) { const t = i / n, x = c.x + (p.x - c.x) * t, y = c.y + (p.y - c.y) * t, z = c.z + (p.z - c.z) * t; if (y < Math.max(this.H.at(x, z) - .3, this.roofs && t < .96 ? this.roofs.roof(x, z) : -1e9)) return false; } return true; }
   /** Name tags for the closest things in view. */
@@ -123,5 +131,5 @@ export class Props {
     L.sort((a, b) => a[0] - b[0]); const used = []; let n = 0, k = 0; const fr = this.tick = (this.tick || 0) + 1; for (const [d, x, y, l] of L) { if (n >= this.els.length) break; if (used.some(u => Math.abs(u[0] - x) < 90 && Math.abs(u[1] - y) < 24)) continue; if (!(l.when > fr)) { if (++k > 60) break; l.see = this.clear(c, l.p); l.when = fr + 8 + Math.random() * 8; } if (!l.see) continue; const t = l.t; used.push([x, y]); const e = this.els[n++]; if (e.textContent !== t) e.textContent = t; e.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-100%)`; e.style.opacity = Math.min(1, (1 - d) * 4); e.hidden = false; } for (; n < this.els.length; n++) this.els[n].hidden = true;
   }
   set visible(v) { this.meshes.forEach(m => m.visible = v); if (this.wires) this.wires.visible = v; }
-  dispose() { this.els?.forEach(e => e.remove()); this.meshes.forEach(m => { this.scene.remove(m); m.geometry.dispose(); }); if (this.wires) { this.scene.remove(this.wires); this.wires.geometry.dispose(); this.wm.dispose(); } this.mat.dispose(); }
+  dispose() { this.els?.forEach(e => e.remove()); this.meshes.forEach(m => { this.scene.remove(m); m.geometry.dispose(); }); if (this.wires) { this.scene.remove(this.wires); this.wires.geometry.dispose(); this.wm.dispose(); } this.mat.dispose(); this.dm.dispose(); this.state.dispose(); }
 }

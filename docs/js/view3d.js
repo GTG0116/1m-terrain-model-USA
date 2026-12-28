@@ -10,6 +10,7 @@ import { Props } from './scene/props.js';
 import { Sky } from './scene/sky.js';
 import { Nav } from './scene/nav.js';
 import { setSeason, dateLabel } from './scene/season.js';
+import { Weather } from './weather/weather.js';
 
 const $ = id => document.getElementById(id), store = JSON.parse(localStorage.getItem('one-meter-3d') || '{}');
 const O = { tod: 10.2, mon: 7, haze: 38, fov: 62, sTrees: true, sBuildings: true, sGrass: true, sRoads: true, sStreet: true, sNames: false, sBare: false, sDead: false, sHigh: true, ...store };
@@ -42,7 +43,7 @@ async function imageTexture(url, signal, paced) {
 export async function open(b, api, leave) {
   const id = ++run; live?.dispose(); live = null; renderer();
   const q = b.map(v => v.toFixed(6)).join(','), ac = new AbortController(), sig = ac.signal, url = (p, x = '') => `/api/scene/${p}?b=${q}${x}`;
-  $('hud').hidden = true; $('load3d').classList.remove('off'); $('settings').hidden = true;
+  $('hud').hidden = true; $('load3d').classList.remove('off'); $('settings').hidden = $('weather').hidden = true;
   const steps = { height: ['Terrain', 'Reading 1 m elevation'], image: ['Aerial imagery', 'Reading NAIP'], around: ['Surrounding land', 'Reading the horizon'] }, li = {};
   $('lsteps').replaceChildren(...Object.entries(steps).map(([k, [n, m]]) => { const l = document.createElement('li'), B = document.createElement('b'), e = document.createElement('em'), i = document.createElement('i'); B.append(n, e); e.textContent = m; l.append(B, i); li[k] = l; return l; }));
   const set = (k, p, m) => { li[k].style.setProperty('--p', p); if (m) li[k].querySelector('em').textContent = m; if (p >= 1) { li[k].classList.add('ok'); li[k].querySelector('em').textContent = 'Ready'; } };
@@ -68,11 +69,13 @@ class World {
     this.scene = new THREE.Scene(); this.cam = new THREE.PerspectiveCamera(O.fov, 1, .3, 70000); this.img = images; images.forEach((t, i) => U['tC' + i].value = t); U.uC0.value.set(images[0].w, images[0].h);
     this.blanks = [blank(0, 60, 0), blank(0, 0, 0)]; U.tMask.value = this.blanks[0]; U.tCan.value = this.blanks[1]; U.uGrow.value = 0;
     this.T = new Terrain(R, meta, grids); this.scene.add(this.T.mesh); this.sky = new Sky(this.scene); this.nav = new Nav(this.cam, $('gl'), this.T, meta); this.nav.onland = p => this.mode('walk', p); this.nav.onspeed = v => this.hint(`Speed ×${v.toFixed(1)}`, 1200);
-    this.pr = Math.min(devicePixelRatio, 2); this.prMax = this.pr; this.ft = []; this.shAt = new THREE.Vector3(1e9, 0, 0); this.clock = performance.now(); this.t0 = this.clock; this.ui(); this.light();
+    this.pr = Math.min(devicePixelRatio, 2); this.prMax = this.pr; this.ft = []; this.shAt = new THREE.Vector3(1e9, 0, 0); this.clock = performance.now(); this.t0 = this.clock; this.wx = new Weather(this, O, () => localStorage.setItem('one-meter-3d', JSON.stringify(O)), R); this.ui(); this.light();
   }
   async start() { this.size(); this.nav.update(.001); this.cam.updateMatrixWorld(); this.T.update(this.cam); await R.compileAsync(this.scene, this.cam).catch(() => {}); R.setAnimationLoop(t => this.frame(t)); await new Promise(r => setTimeout(r, 60)); this.mode('orbit', null, true); }
   size() { const w = innerWidth, h = innerHeight; R.setPixelRatio(this.pr); R.setSize(w, h, false); this.cam.aspect = w / h; this.cam.updateProjectionMatrix(); this.dirty = true; }
-  light() { this.sky.set(this.meta.lat, O.mon, O.tod, O.haze); setSeason(this.meta.lat, this.meta.lng, this.base, O.mon); this.T.shade(); this.dirty = true; }
+  haze() { return 1.2e-5 * Math.pow(16, O.haze / 100); }
+  relight() { this.sky.set(this.meta.lat, O.mon, O.tod, O.haze, this.wx.sky()); }
+  light() { this.relight(); setSeason(this.meta.lat, this.meta.lng, this.base, O.mon); this.T.shade(); this.dirty = true; }
 
   // ---- things that arrive after you are already in the scene
   progress(p) { const o = p.objects, im = p.image; if (this.objDone && this.imgDone) return; const s = !this.objDone ? o : im; if (s) { $('bg').hidden = false; $('bg').style.setProperty('--p', s.f); $('bg').firstElementChild.style.setProperty('--p', s.f); $('bg').lastElementChild.textContent = s.msg; } }
@@ -81,20 +84,20 @@ class World {
     $('bg').hidden = false; $('bg').lastElementChild.textContent = 'Adding trees and buildings'; $('bg').firstElementChild.style.setProperty('--p', 0);
     const small = Math.max(this.meta.W, this.meta.H), px = O.sHigh ? Math.min(8192, R.capabilities.maxTextureSize) : 4096;
     await Promise.all([
-      guard('Water and roads', async () => { const bl = await get(url('mask'), { signal: sig }); if (!bl.ok) throw new Error('mask'); const bm = await createImageBitmap(await bl.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }); if (this.dead) return; const t = this.mask = new THREE.Texture(bm); t.flipY = false; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; t.needsUpdate = true; U.tMask.value = t; this.grass = new Grass(this.scene); this.vis(); }),
+      guard('Water and roads', async () => { const bl = await get(url('mask'), { signal: sig }); if (!bl.ok) throw new Error('mask'); const bm = await createImageBitmap(await bl.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' }); if (this.dead) return; const t = this.mask = new THREE.Texture(bm); t.flipY = false; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4; t.needsUpdate = true; U.tMask.value = t; this.wx.flood?.ground(bm); this.grass = new Grass(this.scene); this.vis(); }),
       guard('Trees and buildings', async () => {
         const a = await buf(url('objects')); if (this.dead) return; const n = new DataView(a).getUint32(0, true), head = this.head = JSON.parse(new TextDecoder().decode(new Uint8Array(a, 4, n))), T = new Float32Array(a, 4 + n, head.trees * 10), B = new Float32Array(a, 4 + n + head.trees * 40, head.floats);
         if (head.floats) { const g = await assemble(B); if (this.dead) return; this.blds = new Buildings(this.scene, g, this.meta, this.base); this.nav.roofs = this.blds; this.nav.curve = null; if (this.nav.mode === 'tour') this.nav.path(); }
         await new Promise(r => setTimeout(r, 30)); if (this.dead) return;
         if (head.street) try { this.roads = new Roads(this.scene, head.street, this.meta, this.T.H, this.base, head.buildings / (this.meta.W * this.meta.H / 1e6) > 250); await new Promise(r => setTimeout(r, 10)); if (this.dead) return; this.props = new Props(this.scene, head.street, this.meta, this.T.H, this.base, this.blds); } catch (e) { console.warn('Streets', e); }
         if (head.trees) { this.forest = new Forest(R, this.scene, this.T.H, T, this.meta); this.can = this.forest.canopy(this.meta); U.tCan.value = this.can; this.forest.force = true; }
-        this.vis(); $('deadN').textContent = head.dead ? ` (${head.dead.toLocaleString()})` : ''; this.growT = performance.now(); this.objDone = true; if (head.notes.length) console.info(head.notes);
+        this.wx.flood?.ground(null, this.blds, this.forest); this.vis(); $('deadN').textContent = head.dead ? ` (${head.dead.toLocaleString()})` : ''; this.growT = performance.now(); this.objDone = true; if (head.notes.length) console.info(head.notes);
       }),
       guard('Full-resolution imagery', async () => { if (small / Math.max(this.img[0].w, this.img[0].h) > .32) { const t = await imageTexture(url('image', `&px=${px}`), sig, true); if (this.dead) return t.free(); const o = this.img[0]; this.img[0] = t; U.tC0.value = t; U.uC0.value.set(t.w, t.h); o.free(); } this.imgDone = true; }),
     ]);
     $('bg').hidden = true; if (!this.dead) this.src = await this.ctx.j(url('sources')).catch(() => ({}));
   }
-  vis() { const bare = O.sBare; if (this.blds) this.blds.visible = O.sBuildings && !bare; this.nav.roofs = O.sBuildings && !bare ? this.blds : null; if (this.grass) this.grass.on = O.sGrass && !bare; if (this.roads) this.roads.visible = O.sRoads && !bare; if (this.props) this.props.visible = O.sStreet && !bare; this.treesOn = O.sTrees && !bare; this.T.uBare.value = this.treesOn ? 0 : 1; if (this.forest) { this.forest.force = true; this.forest.marks.visible = this.treesOn && O.sDead; this.forest.marks.material.size = 8 * Math.min(devicePixelRatio, 2); } this.dirty = true; }
+  vis() { const bare = O.sBare; this.wx.harm.join(); this.wx.harm.vis(O.sTrees && !bare, O.sBuildings && !bare); if (this.blds) this.blds.visible = O.sBuildings && !bare; this.nav.roofs = O.sBuildings && !bare ? this.blds : null; if (this.grass) this.grass.on = O.sGrass && !bare; if (this.roads) this.roads.visible = O.sRoads && !bare; if (this.props) this.props.visible = O.sStreet && !bare; this.treesOn = O.sTrees && !bare; this.T.uBare.value = this.treesOn ? 0 : 1; if (this.forest) { this.forest.force = true; this.forest.marks.visible = this.treesOn && O.sDead; this.forest.marks.material.size = 8 * Math.min(devicePixelRatio, 2); } this.dirty = true; }
 
   frame(t) {
     if (this.dead) return; const raw = t - this.clock, dt = Math.min(.1, Math.max(.0001, raw / 1000)); this.clock = t; if (innerWidth !== this.lw || innerHeight !== this.lh) { this.lw = innerWidth; this.lh = innerHeight; this.size(); }
@@ -102,6 +105,7 @@ class World {
     if (this.growT) { const k = Math.min(1, (t - this.growT) / 1600); U.uGrow.value = 1 - (1 - k) ** 3; this.dirty = true; if (k >= 1) this.growT = 0; }
     const near = Math.min(6, Math.max(.12, agl * .08)); if (Math.abs(near / c.near - 1) > .15) { c.near = near; c.updateProjectionMatrix(); } c.updateMatrixWorld();
     this.T.update(c); this.forest?.update(p, agl, this.treesOn); if (this.grass) this.grass.mesh.visible = this.grass.on && agl < 45; this.sky.view(c);
+    this.wx.update(dt, raw, p, g, agl);
     const S = agl < 40 ? 130 : Math.min(1500, Math.max(130, agl * 2.2)), sz = [130, 220, 380, 650, 1050, 1500].find(v => v >= S - 1), f = c.getWorldDirection(new THREE.Vector3()), at = p.clone().addScaledVector(f.setY(0).normalize(), sz * .62); at.y = this.T.H.at(at.x, at.z);
     if (this.dirty || at.distanceTo(this.shAt) > sz * .035 || sz !== this.sz) { this.sz = sz; this.shAt.copy(at); this.sky.follow(at, sz); this.forest?.uSh.value.set(at.x, at.z, sz * 1.5); R.shadowMap.needsUpdate = true; this.dirty = false; }
     this.draw(); this.props?.tags(c, $('tags'), O.sNames && !O.sBare); this.adapt(raw); if (!(this.fc = (this.fc || 0) + 1 & 7)) this.readout(p, g, agl); if (!(this.fc & 1)) this.mini();
@@ -111,7 +115,7 @@ class World {
   /** Trades resolution for smoothness when frames run long, and takes it back when there is room. */
   adapt(ms) { if (ms > 250 || document.hidden) return; this.ft.push(ms); if (this.ft.length < 45) return; const a = [...this.ft].sort((x, y) => x - y)[30]; this.ft = []; this.ms = a; const o = this.pr; if (a > 21 && this.pr > .75) this.pr = Math.max(.75, this.pr * .87); else if (a < 12.5 && this.pr < this.prMax && ++this.good > 3) { this.pr = Math.min(this.prMax, this.pr * 1.08); this.good = 0; } if (a >= 12.5) this.good = 0; if (o !== this.pr) this.size(); }
   ll(x, z) { const m = this.meta, X = m.cx + x * m.k, Y = m.cy - z * m.k, r = 6378137, d = 180 / Math.PI; return [X / r * d, (2 * Math.atan(Math.exp(Y / r)) - Math.PI / 2) * d]; }
-  readout(p, g, agl) { const [x, y] = this.ll(p.x, p.z), f = this.ctx.api.fmtE; $('rElev').textContent = f((this.nav.mode === 'walk' ? g : p.y) + this.base); $('rAgl').textContent = this.nav.mode === 'walk' ? 'ground elevation' : `${f(agl)} above ground`; $('rPos').textContent = `${y.toFixed(5)}, ${x.toFixed(5)}`; }
+  readout(p, g, agl) { const [x, y] = this.ll(p.x, p.z), f = this.ctx.api.fmtE; $('rElev').textContent = f((this.nav.mode === 'walk' ? g : p.y) + this.base); $('rAgl').textContent = this.nav.mode === 'walk' ? 'ground elevation' : `${f(agl)} above ground`; $('rPos').textContent = `${y.toFixed(5)}, ${x.toFixed(5)}`; this.wx.readout(); }
   mini() {
     const c = $('mini').firstElementChild, g = c.getContext('2d'), m = this.meta, k = 360 / Math.max(m.W, m.H), ox = (360 - m.W * k) / 2, oy = (360 - m.H * k) / 2; g.clearRect(0, 0, 360, 360); if (this.mimg?.complete) g.drawImage(this.mimg, ox, oy, m.W * k, m.H * k);
     const p = this.cam.position, x = Math.min(352, Math.max(8, (p.x + m.W / 2) * k + ox)), y = Math.min(352, Math.max(8, (p.z + m.H / 2) * k + oy)), d = this.cam.getWorldDirection(new THREE.Vector3()), a = Math.atan2(d.z, d.x), h = this.cam.fov * this.cam.aspect * .0065;
@@ -129,7 +133,7 @@ class World {
     let q; for (const k of ['tod', 'mon', 'haze', 'fov']) { $(k).value = O[k]; on($(k), 'input', e => { O[k] = +e.target.value; show(); save(); if (k === 'fov') { this.cam.fov = O.fov; this.cam.updateProjectionMatrix(); } else if (!q) q = requestAnimationFrame(() => { q = 0; this.light(); }); }); }
     for (const k of ['sTrees', 'sBuildings', 'sGrass', 'sRoads', 'sStreet', 'sNames', 'sBare', 'sDead', 'sHigh']) { $(k).checked = O[k]; on($(k), 'change', e => { O[k] = e.target.checked; save(); if (k === 'sHigh') { this.prMax = Math.min(devicePixelRatio, O.sHigh ? 2 : 1); this.pr = this.prMax; this.size(); } else this.vis(); }); } if (!O.sHigh) this.pr = this.prMax = 1;
     on($('nav'), 'click', e => { if (e.target.dataset.v) { this.mode(e.target.dataset.v); $('gl').focus(); } }); on($('nav'), 'keydown', this.ctx.api.seg('nav'));
-    on($('opts'), 'click', () => { const o = $('settings').hidden; $('settings').hidden = !o; $('opts').setAttribute('aria-expanded', o); });
+    const panes = { opts: 'settings', wopts: 'weather' }; for (const k in panes) on($(k), 'click', () => { const o = $(panes[k]).hidden; for (const q in panes) { $(panes[q]).hidden = q !== k || !o; $(q).setAttribute('aria-expanded', q === k && o); } }); this.wx.ui(on);
     on(window, 'keydown', e => { if (e.target.matches?.('input,dialog *')) return; const m = { Digit1: 'orbit', Digit2: 'fly', Digit3: 'walk', Digit4: 'tour' }[e.code]; if (m) this.mode(m); });
     on($('mini'), 'click', e => { const r = $('mini').getBoundingClientRect(), m = this.meta, k = 360 / Math.max(m.W, m.H), x = ((e.clientX - r.x) / r.width * 360 - (360 - m.W * k) / 2) / k - m.W / 2, z = ((e.clientY - r.y) / r.height * 360 - (360 - m.H * k) / 2) / k - m.H / 2; if (Math.abs(x) > m.W / 2 || Math.abs(z) > m.H / 2) return; const p = new THREE.Vector3(x, this.T.H.at(x, z), z), md = this.nav.mode === 'tour' ? 'fly' : this.nav.mode; this.mode(md, p); });
     on($('shot'), 'click', () => { this.draw(); $('gl').toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `terrain-${this.meta.lat.toFixed(4)}_${this.meta.lng.toFixed(4)}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); }); });
@@ -146,12 +150,14 @@ class World {
     }
     if (h?.street) { const c = h.street.count, W = [['signal', 'traffic light arms'], ['stop', 'stop signs'], ['lamp', 'street lights'], ['pole', 'utility poles'], ['pylon', 'transmission towers'], ['tower', 'cell and radio towers'], ['steps', 'outdoor stairways'], ['hydrant', 'fire hydrants'], ['watertower', 'water towers'], ['palm', 'palm trees']].filter(([k]) => c[k]).map(([k, t]) => `${n(c[k])} ${t}`);
       L.push(['Streets', `${W.length ? W.join(', ') + '. ' : ''}Locations are from OpenStreetMap and FCC tower lists, so unmapped items can be missing.${c.found ? ` ${n(c.found)} of the poles, lights and masts were found only in lidar; which kind they are is a guess from height, wires and distance to a road.` : ''}${h.unseen ? ` ${n(h.unseen)} listed towers are left out because lidar shows nothing that tall there.` : ''} Traffic lights are mapped per junction, so where each arm stands is estimated. Their timing is invented.`]); }
-    L.push(['Water and roads', 'Mapped. USGS 3D Hydrography Program and OpenStreetMap. Road widths come from lane counts or typical values. Lane paint, asphalt texture and ripples are generated. Bridge heights are from lidar where available.'], ['Grass and close-up ground texture', 'Generated, using the photo for color and near-infrared for where plants grow.'], ['Horizon', 'Measured, at about 4 m to 50 m detail, out to 26 km.']);
+    L.push(['Water and roads', 'Mapped. USGS 3D Hydrography Program and OpenStreetMap. Road widths come from lane counts or typical values. Lane paint, asphalt texture and ripples are generated. Bridge heights are from lidar where available.'], ['Grass and close-up ground texture', 'Generated, using the photo for color and near-infrared for where plants grow.'], ['Horizon', 'Measured, at about 4 m to 50 m detail, out to 26 km.'],
+      ['Weather', 'Simulated from the settings you choose. It is not a forecast or a record of real weather. Rain, sleet, freezing rain or snow follows from the temperatures at the ground and aloft. Flood water flows over the measured ground and slows where it meets woods and buildings, but storm drains, culverts and water arriving from upstream are not known, so do not use it to judge real flood risk.'],
+      ['Damage', 'Simulated. Each tree, building and pole gets a breaking point near typical values from the Enhanced Fujita damage scale and engineering guides, adjusted for height, leaves, wet soil and ice, plus some chance. Real strength depends on construction, age, roots and disease that no open data shows, so it says nothing about how any actual building here would fare.']);
     $('provbody').replaceChildren(...L.map(([a, b]) => { const p = document.createElement('p'), t = document.createElement('strong'); t.textContent = a + '. '; p.append(t, b); return p; })); $('prov').showModal();
   }
   fail(m) { this.ctx.quit(); this.ctx.api.toast(m, 9000); }
   dispose() {
-    if (this.dead) return; this.dead = true; R.setAnimationLoop(null); this.uiAc.abort(); this.nav.dispose(); clearTimeout(this.ht); this.T.dispose(); this.sky.dispose(); this.forest?.dispose(); this.grass?.dispose(); this.blds?.dispose(); this.roads?.dispose(); this.props?.dispose(); $('tags').hidden = true; this.img.forEach(t => t.free()); this.mask?.dispose(); this.can?.dispose(); this.blanks.forEach(t => t.dispose());
+    if (this.dead) return; this.dead = true; R.setAnimationLoop(null); this.uiAc.abort(); this.nav.dispose(); clearTimeout(this.ht); this.wx.dispose(); this.T.dispose(); this.sky.dispose(); this.forest?.dispose(); this.grass?.dispose(); this.blds?.dispose(); this.roads?.dispose(); this.props?.dispose(); $('tags').hidden = true; this.img.forEach(t => t.free()); this.mask?.dispose(); this.can?.dispose(); this.blanks.forEach(t => t.dispose());
   }
 }
 export const _debug = { get world() { return live; }, get R() { return R; }, U, O };

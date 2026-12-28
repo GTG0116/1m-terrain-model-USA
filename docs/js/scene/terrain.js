@@ -66,16 +66,16 @@ export class Terrain {
     this.inst = new THREE.InstancedBufferAttribute(new Float32Array(4 * 3000), 4).setUsage(THREE.DynamicDrawUsage); g.setAttribute('iP', this.inst);
     const m = new THREE.MeshLambertMaterial({ color: 0xffffff });
     patch(m, {
-      key: 'terrain', layersF: true,
+      key: 'terrain', layersF: true, snow: '1. - water', ice: '(1. - water)', wet: '(1. - water)', gloss: '(1. - water) * mix(.16, .7, paved)',
       vPars: 'attribute vec4 iP;',
       vPre: /* glsl */`
         vec2 gi = position.xz, st = vec2(iP.z / ${N}.);
         vec2 wp = iP.xy + gi * st; vec3 q = vec3(wp.x, hAt(wp), wp.y);
         float mk = clamp((distance(q, cameraPosition) / iP.w - .72) / .26, 0., 1.);
         wp -= fract(gi * .5) * 2. * st * mk;
-        vec3 pos = vec3(wp.x, hAt(wp), wp.y), nrm = vec3(0., 1., 0.);`,
+        vec3 pos = vec3(wp.x, hAt(wp) + snowAt(wp), wp.y), nrm = vec3(0., 1., 0.);`,
       fPars: /* glsl */`
-        uniform sampler2D tC0, tC1, tC2, tN0, tN1, tN2, tMask, tCan, tNoise; uniform vec2 uC0; uniform float uBare; uniform vec4 uLand;
+        uniform sampler2D tC0, tC1, tC2, tN0, tN1, tN2, tMask, tCan; uniform vec2 uC0; uniform float uBare; uniform vec4 uLand;
         vec3 Nw; float water = 0., aoC = 1.;
         vec3 cubic(sampler2D t, vec2 uv, vec2 s){
           vec2 q = uv * s - .5, f = fract(q), i = floor(q) + .5, f2 = f * f, f3 = f2 * f;
@@ -124,7 +124,7 @@ export class Terrain {
         if (water > 0.) {
           vec2 p2 = mat2(.8, .6, -.6, .8) * p; float wf = 1. - smoothstep(150., 900., dist);
           vec2 a = (texture2D(tNoise, p * .0071 + uTime * vec2(.0021, .0012)).ra - .5) * .45 + (texture2D(tNoise, p2 * .0293 - uTime * vec2(.006, .004)).bg - .5) * .5 * (.35 + .65 * wf) + (texture2D(tNoise, p * .137 + uTime * vec2(.02, .027)).ra - .5) * .9 * near;
-          wn = normalize(mix(Nw, vec3(a.x * .16, 1., a.y * .16), water));
+          float chop = .16 * clamp(.45 + uWind.z * .16, .45, 3.2); wn = normalize(mix(Nw, vec3(a.x * chop, 1., a.y * chop), water));
         }
         normal = normalize((viewMatrix * vec4(wn, 0.)).xyz);`,
       fLight: 'reflectedLight.indirectDiffuse *= aoC;',

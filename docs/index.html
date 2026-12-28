@@ -85,6 +85,7 @@
 <main id="view3d" hidden>
   <canvas id="gl" tabindex="0" aria-label="3D view"></canvas>
   <div id="tags" aria-hidden="true" hidden></div>
+  <div id="under" hidden></div>
   <div id="fade"></div>
 
   <div id="load3d">
@@ -102,9 +103,9 @@
         <button role="radio" data-v="walk" aria-checked="false">Walk</button>
         <button role="radio" data-v="tour" aria-checked="false">Tour</button>
       </div>
-      <button id="opts" aria-expanded="false" aria-controls="settings">Scene</button>
+      <div class="right"><button id="wopts" aria-expanded="false" aria-controls="weather">Weather</button><button id="opts" aria-expanded="false" aria-controls="settings">Scene</button></div>
     </div>
-    <div id="settings" hidden>
+    <div id="settings" class="pane" hidden>
       <label>Time of day <output id="todO"></output><input type="range" id="tod" min="4" max="21" step=".05"></label>
       <label>Time of year <output id="monO"></output><input type="range" id="mon" min="1" max="12.5" step=".25"></label>
       <label>Haze <output id="hazeO"></output><input type="range" id="haze" min="0" max="100"></label>
@@ -123,8 +124,43 @@
       <button id="shot">Save a picture</button>
       <button id="about">What is measured here?</button>
     </div>
+    <div id="weather" class="pane" hidden>
+      <label>Weather <select id="wPreset"></select></label>
+      <div class="lab">Storm clock speed</div>
+      <div class="seg" id="wRate" role="radiogroup" aria-label="Storm clock speed"><button role="radio" data-v="1">1×</button><button role="radio" data-v="10">10×</button><button role="radio" data-v="60">60×</button><button role="radio" data-v="600">600×</button></div>
+      <p id="wPace" class="dim"></p>
+      <dl id="wxFacts"></dl>
+      <div id="wWhy"></div>
+      <h3>Damage</h3>
+      <label class="tog"><span>Let the weather break things</span><input type="checkbox" id="wHarm"></label>
+      <ul id="wLadder" aria-label="What each wind gust does"></ul>
+      <button id="wMend">Repair all damage</button>
+      <h3>Rain, snow and ice</h3>
+      <label><span>Precipitation</span> <output id="w_rateO"></output><input type="range" id="w_rate" min="0" max="100" step="1"></label>
+      <label><span>Temperature at the ground</span> <output id="w_tempO"></output><input type="range" id="w_temp" min="-25" max="42" step="0.5"></label>
+      <label><span id="wAloftL">Temperature 5,000 ft up</span> <output id="w_aloftO"></output><input type="range" id="w_aloft" min="-30" max="28" step="0.5"></label>
+      <label><span>Humidity</span> <output id="w_rhO"></output><input type="range" id="w_rh" min="10" max="100" step="1"></label>
+      <h3>Wind</h3>
+      <label><span>Sustained</span> <output id="w_windO"></output><input type="range" id="w_wind" min="0" max="75" step="0.5"></label>
+      <label><span>Gusts to</span> <output id="w_gustO"></output><input type="range" id="w_gust" min="0" max="95" step="0.5"></label>
+      <label><span>Blowing from</span> <output id="w_dirO"></output><input type="range" id="w_dir" min="0" max="355" step="5"></label>
+      <h3>Sky</h3>
+      <label><span>Clouds</span> <output id="w_coverO"></output><input type="range" id="w_cover" min="0" max="1" step="0.01"></label>
+      <label><span>Fog</span> <output id="w_fogO"></output><input type="range" id="w_fog" min="0" max="100" step="1"></label>
+      <label><span>Storm energy</span> <output id="w_capeO"></output><input type="range" id="w_cape" min="0" max="5000" step="50"></label>
+      <button id="wStrike">Strike lightning now</button>
+      <h3>Flooding</h3>
+      <label><span>River, lake or sea level</span> <output id="w_stageO"></output><input type="range" id="w_stage" min="0" max="10" step="0.1"></label>
+      <label><span>Soil already wet</span> <output id="w_soilWetO"></output><input type="range" id="w_soilWet" min="0" max="1" step="0.01"></label>
+      <label>Soil <select id="wSoil"><option value="sand">Sand</option><option value="sandyloam">Sandy loam</option><option value="loam">Loam</option><option value="clayloam">Clay loam</option><option value="clay">Clay</option></select></label>
+      <button id="wClear">Clear snow, ice and water</button>
+      <hr>
+      <label class="tog"><span>Sound</span><input type="checkbox" id="wSound"></label>
+      <label class="tog"><span>Full fog and snow in Overview</span><input type="checkbox" id="wVis"></label>
+    </div>
     <div id="mini"><canvas width="360" height="360" aria-label="Overhead map. Click to jump there."></canvas></div>
-    <div id="read"><strong id="rElev"></strong><span id="rAgl"></span><span id="rPos"></span></div>
+    <div id="read"><span id="wxHud"></span><strong id="rElev"></strong><span id="rAgl"></span><span id="rPos"></span></div>
+    <div id="why" role="status" hidden></div>
     <div id="hint"></div>
     <div id="bg" hidden><i></i><span></span></div>
   </div>

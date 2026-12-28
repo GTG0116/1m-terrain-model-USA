@@ -164,12 +164,12 @@ export function house(b) {
   if (flat && use !== USE.house) for (const t of seen) block(t[0], t[1], c, s, clamp(t[4] / 2 + .3, .5, 4), clamp(t[4] / 3 + .25, .45, 2.6), t[2] - t[3] - .1, t[2], PART.metal, [172, 174, 172]);
   if (!seen.length && !(known && b.dense > 5) && !flat && use === USE.house && A > 80 && r() < .5) { const q = spot(14).sort((u, v) => v[2] - u[2])[0]; if (q) block(q[0], q[1], c, s, .42, .32, q[2] - .8, q[2] + 1.15, PART.brick, mat === 1 ? wall : BRICK[b.seed * 5 | 0]); }
   if (!seen.length && !(known && b.dense > 3) && flat && A > 260 && use !== USE.house) for (const q of spot(Math.min(9, 2 + A / 260 | 0))) block(q[0], q[1], c, s, .8 + r() * .7, .6 + r() * .5, q[2] - .2, q[2] + .9 + r() * .5, PART.metal, [172, 174, 172]);
-  return new Float32Array(o);
+  const out = new Float32Array(o); out.gm = b.gm; return out;
 }
 
 /** All buildings, grouped in 400 m tiles for culling. */
 export function build(f) {
-  const tiles = new Map(); let n = 0, bad = 0; for (let o = 0; o < f.length;) { const b = parse(f, o); o = b.next; let v; try { v = house(b); } catch (e) { bad++; if (bad < 4) console.warn('building skipped', e); continue; } const k = Math.floor(b.ce / 400) + ',' + Math.floor(b.cn / 400); tiles.has(k) ? tiles.get(k).push(v) : tiles.set(k, [v]); n += v.length; }
-  const out = new Float32Array(n), chunks = []; let w = 0; for (const l of tiles.values()) { const a = w; for (const v of l) { out.set(v, w); w += v.length; } chunks.push([a / STRIDE, (w - a) / STRIDE]); } return { v: out, chunks, bad };
+  const tiles = new Map(), ranges = []; let n = 0, bad = 0; for (let o = 0; o < f.length;) { const b = parse(f, o); o = b.next; let v; try { v = house(b); } catch (e) { bad++; if (bad < 4) console.warn('building skipped', e); continue; } const k = Math.floor(b.ce / 400) + ',' + Math.floor(b.cn / 400); tiles.has(k) ? tiles.get(k).push(v) : tiles.set(k, [v]); n += v.length; }
+  const out = new Float32Array(n), chunks = []; let w = 0; for (const l of tiles.values()) { const a = w; for (const v of l) { out.set(v, w); if (v.length) ranges.push([w / STRIDE, v.length / STRIDE, v.gm]); w += v.length; } chunks.push([a / STRIDE, (w - a) / STRIDE]); } return { v: out, chunks, ranges, bad };
 }
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) self.onmessage = ({ data }) => { const r = build(data); self.postMessage(r, [r.v.buffer]); };

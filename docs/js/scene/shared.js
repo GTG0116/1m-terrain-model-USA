@@ -14,6 +14,21 @@ export const U = {
   uLand: { value: new THREE.Vector4(1, 0, 0, .7) },          // leaves on trees, dormant grass, autumn colour, share of trees that drop leaves
 };
 
+export const BANDS = 24;
+Object.assign(U, {      // weather, set by weather/weather.js
+  uWind: { value: new THREE.Vector4(.77, -.64, 2.5, 2) },    // unit vector the air moves toward (east, south), steady speed, extra speed in the strongest gusts
+  uGoff: { value: new THREE.Vector2() }, uGn: { value: new THREE.Vector2(.5, 3) },  // how far the gust pattern has blown, and its mean and scale
+  uBand: { value: Array.from({ length: BANDS }, () => new THREE.Vector4()) }, uBr: { value: new THREE.Vector2(0, .01) },   // per elevation band: snow m, ice mm, wetness, ice round twigs mm
+  uWx: { value: new THREE.Vector4(.3, 0, 0, 0) },            // cloud cover, storm darkness, unused, rain hitting surfaces
+  uCl: { value: new THREE.Vector2() }, uFlash: { value: new THREE.Vector4(0, 0, 0, 0) }, tFlood: { value: null },
+});
+/** Weather on the ground and gusts. Gusts are one frozen pattern carried along by the wind (Taylor 1938), so the trees and the wind readout agree. */
+export const WX = /* glsl */`
+uniform sampler2D tNoise; uniform vec4 uWind, uWx, uBand[${BANDS}]; uniform vec2 uGoff, uGn, uBr;
+vec4 band(float y){ float k = clamp((y - uBr.x) * uBr.y, 0., ${BANDS - 1}. - .001); int i = int(k); return mix(uBand[i], uBand[i + 1], k - float(i)); }
+float gustAt(vec2 p){ vec2 q = p / 1600. - uGoff; return (textureLod(tNoise, q, 0.).r * .65 + textureLod(tNoise, q * 3., 0.).a * .35 - uGn.x) * uGn.y; }
+float windAt(vec2 p){ return max(uWind.z * .25, uWind.z + uWind.w * gustAt(p)); }`;
+
 export const LAYERS = /* glsl */`
 uniform highp sampler2D tH0; uniform highp sampler2D tH1; uniform highp sampler2D tH2;
 uniform vec4 uR0, uR1, uR2; uniform float uB0, uB1;
@@ -52,9 +67,20 @@ vec3 aerial(vec3 c, vec3 wp, vec3 cam){
 }`;
 
 const SHADE = /* glsl */`
-uniform sampler2D tShade; uniform vec4 uR1s;
-float farShade(vec2 p){ return texture2D(tShade, (p - uR1s.xy) / uR1s.zw).r; }`;
+uniform sampler2D tShade; uniform vec4 uR1s, uFlash; uniform vec2 uCl;
+float farShade(vec2 p){       // hills, and drifting cloud shadows
+  float t = .8 - .66 * uWx.x, n = textureLod(tNoise, p / 5200. - uCl, 0.).r * .8 + textureLod(tNoise, p / 1300. - uCl * 4., 0.).a * .2;
+  return texture2D(tShade, (p - uR1s.xy) / uR1s.zw).r * (1. - .72 * smoothstep(t, t + .12, n) * smoothstep(.05, .4, uWx.x)); }`;
 U.uR1s = U.uR1;
+
+// Snow, ice glaze and wetness on any surface. A material can scale each with GLSL in h.snow, h.ice, h.wet (darkening) and h.gloss (shine).
+const COVER = h => /* glsl */`
+vec3 wxN = normalize((vec4(normal, 0.) * viewMatrix).xyz); vec4 wxB = band(vW.y); float wxS = 0., wxW = wxB.z * (${h.wet ?? '1.'}), wxI = max(wxB.y, wxB.w) * (${h.ice ?? '1.'});
+if (wxB.x > 0.) { float n = texture2D(tNoise, vW.xz * .37).g * .5 + texture2D(tNoise, vW.xz * .06).r * .5; wxS = smoothstep(.0, .03, wxB.x * (.35 + 1.3 * n)) * smoothstep(.12, .62, wxN.y + (n - .5) * .3) * (${h.snow ?? '1.'}); }
+diffuseColor.rgb *= mix(1., .66, wxW * (1. - wxS)); wxI = smoothstep(.1, 5., wxI); diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * .82 + vec3(.05, .058, .066), wxI * (1. - wxS));
+diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.60, .63, .68), wxS);`;
+const SHEEN = h => h.gloss === '0.' ? '' : /* glsl */`
+{ float g = max(wxI * .9, wxW * smoothstep(.2, .9, wxN.y) * (${h.gloss ?? '.25'})) * (1. - wxS); if (g > .005) { vec3 V = normalize(cameraPosition - vW), r = reflect(-V, wxN); r.y = abs(r.y); float F = .03 + .97 * pow(1. - max(dot(V, wxN), 0.), 5.); outgoingLight = mix(outgoingLight, skyCol(r) * .85, F * g) + uSunCol * fs * pow(max(dot(r, uSun), 0.), 90.) * g * 1.2; } }`;
 
 /** Adds our hooks to a Lambert (or depth) material. All geometry is authored directly in world space. */
 export function patch(mat, h, extra = {}) {
@@ -63,7 +89,7 @@ export function patch(mat, h, extra = {}) {
     if (globalThis.__manualLinear) mat.defines = { ...mat.defines, MANUAL_LINEAR: 1 };
     const pre = globalThis.__manualLinear ? '#define MANUAL_LINEAR\n' : '';
     s.vertexShader = pre + s.vertexShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vW;\n${LAYERS}\nuniform float uTime, uGrow;\n${h.vPars || ''}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vW;\n${LAYERS}\n${WX}\nfloat snowAt(vec2 p){ return band(hAt(p)).x * (.75 + .5 * textureLod(tNoise, p * .021, 0.).a); }\nuniform float uTime, uGrow;\n${h.vPars || ''}`)
       .replace('#include <beginnormal_vertex>', h.vPre ? `${h.vPre}\nvec3 objectNormal = nrm;` : '#include <beginnormal_vertex>')
       .replace('#include <begin_vertex>', `${mat.isMeshDepthMaterial ? h.vPre || 'vec3 pos = position;' : h.vPre ? '' : 'vec3 pos = position;'}\nvec3 transformed = pos; vW = pos;`);
     if (mat.isMeshDepthMaterial) {
@@ -71,11 +97,12 @@ export function patch(mat, h, extra = {}) {
       return;
     }
     s.fragmentShader = pre + s.fragmentShader
-      .replace('#include <common>', `#include <common>\nvarying vec3 vW;\n${h.layersF ? LAYERS : ''}\n${SKY}\n${SHADE}\nuniform float uTime, uNight;\n${h.fPars || ''}`)
+      .replace('#include <common>', `#include <common>\nvarying vec3 vW;\n${h.layersF ? LAYERS : ''}\n${SKY}\n${WX}\n${SHADE}\nuniform float uTime, uNight;\n${h.fPars || ''}`)
       .replace('#include <map_fragment>', h.fColor || '')
-      .replace('#include <normal_fragment_maps>', h.fNormal || '')
-      .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\nfloat fs = farShade(vW.xz); reflectedLight.directDiffuse *= fs;\n${h.fLight || ''}`)
-      .replace('#include <opaque_fragment>', `${h.fOut || ''}\noutgoingLight = aerial(outgoingLight, vW, cameraPosition);\n#include <opaque_fragment>`);
+      .replace('#include <normal_fragment_maps>', `${h.fNormal || ''}\n${COVER(h)}`)
+      .replace('#include <lights_fragment_begin>', `#include <lights_fragment_begin>\nfloat fs = farShade(vW.xz); reflectedLight.directDiffuse *= fs;\n${h.fLight || ''}
+if (uFlash.w > 0.) { vec3 fv = uFlash.xyz - vW; reflectedLight.directDiffuse += diffuseColor.rgb * vec3(.8, .86, 1.) * uFlash.w * (.3 + .7 * max(dot(wxN, normalize(fv)), 0.)); }`)
+      .replace('#include <opaque_fragment>', `${h.fOut || ''}\n${SHEEN(h)}\noutgoingLight = aerial(outgoingLight, vW, cameraPosition);\n#include <opaque_fragment>`);
   };
   mat.customProgramCacheKey = () => h.key;
   return mat;

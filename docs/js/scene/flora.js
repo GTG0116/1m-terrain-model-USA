@@ -108,6 +108,14 @@ function snag(seed, con) {
 const ELS = [6, 36, 74].map(d => d * Math.PI / 180), CELL = 256;
 const ALPHA = /* glsl */`float al(sampler2D t, vec2 uv, float a){ vec2 s = vec2(textureSize(t, 0)), d = max(abs(dFdx(uv * s)), abs(dFdy(uv * s))); return a * (1. + max(0., log2(max(d.x, d.y))) * .28); }`;
 
+// How far a treetop leans downwind, m: drag grows with the square of the wind and with height, until the crown streamlines.
+const BEND = `
+float bend(float v, float h){ return h * .34 * (1. - exp(-v * v / 1500.)) * clamp(h / 12., .45, 1.15); }
+float wxIce(float y){ return band(y).w; }
+// iD: kind (1 uprooted, 2 snapped) + lean / 2.5, moment it fell, share of leaves stripped, direction it fell
+float fallen(vec4 d, float h){ float k = clamp((uTime - d.y) / (.6 + sqrt(h) * .35), 0., 1.); return fract(d.x) * 2.5 * k * k; }
+float breakAt(vec4 d, float h, float r){ return d.x < 2. ? 0. : h * (.12 + .3 * fract(r * 13.7)); }`;
+
 export class Forest {
   constructor(renderer, scene, H, rows, meta) {
     this.H = H; this.scene = scene; this.n = rows.length / 10;
@@ -136,7 +144,7 @@ export class Forest {
     R.setRenderTarget(old); R.setClearColor(cc, ca); m.dispose();
   }
   place(t, meta) {
-    const n = this.n, A = this.A = new Float32Array(n * 4), B = this.B = new Float32Array(n * 4), C = this.C = new Uint8Array(n * 4), lin = Array.from({ length: 256 }, (_, i) => (i / 255) ** 2.2), r = rng(9), keep = evergreenShare(meta.lat, meta.lng, meta.base); let fallers = 0; this.dead = [];
+    const n = this.n, A = this.A = new Float32Array(n * 4), B = this.B = new Float32Array(n * 4), C = this.C = new Uint8Array(n * 4), D = this.D = new Float32Array(n * 4), lin = Array.from({ length: 256 }, (_, i) => (i / 255) ** 2.2), r = rng(9), keep = evergreenShare(meta.lat, meta.lng, meta.base); let fallers = 0; this.dead = [];
     this.cs = 48; this.cells = new Map(); let hs = [];
     for (let i = 0; i < n; i++) {
       const o = i * 10, x = t[o] - meta.W / 2, z = meta.H / 2 - t[o + 1], h = t[o + 2], con = t[o + 5], bush = h < 2.3, q = r();
@@ -154,13 +162,16 @@ export class Forest {
     const CAP = this.CAP = 1900; this.nm = [];
     const v = /* glsl */`float cr = cos(iB.y), sr = sin(iB.y); vec3 q = position; q.xz = mat2(cr, sr, -sr, cr) * q.xz * iB.x;
       vec3 pos = iA.xyz + vec3(q.x, q.y * iA.w, q.z) * uGrow;
-      float sw = q.y * q.y * iA.w * .011; pos.xz += sw * vec2(sin(uTime * 1.1 + iA.x * .21 + q.y * 2.), cos(uTime * .9 + iA.z * .19 + q.x));
-      pos.y += aL.y * length(q.xz) * .02 * sin(uTime * 2.3 + iA.x + q.x * 2.);
-      vec3 nrm = normal; nrm.xz = mat2(cr, sr, -sr, cr) * nrm.xz; vU = uv; vA = aL.xy; vC = iC.rgb * iC.rgb; vLf = season(iB.w, iC.a, vC, vBk);
+      float wv = windAt(iA.xz), sw = q.y * q.y * iA.w * .011 * clamp(.35 + wv * .22, .35, 3.4);
+      pos.xz += uWind.xy * bend(wv, iA.w) * q.y * q.y * uGrow; pos.y -= bend(wv, iA.w) * bend(wv, iA.w) / max(iA.w, 1.) * .5 * q.y * q.y; pos.xz += sw * vec2(sin(uTime * 1.1 + iA.x * .21 + q.y * 2.), cos(uTime * .9 + iA.z * .19 + q.x));
+      pos.y += aL.y * length(q.xz) * .02 * clamp(.5 + wv * .18, .5, 3.) * sin(uTime * 2.3 + iA.x + q.x * 2.) - aL.y * length(q.xz) * min(.22, wxIce(iA.y) * .012);
+      vec3 nrm = normal; nrm.xz = mat2(cr, sr, -sr, cr) * nrm.xz; vU = uv; vA = aL.xy; vC = iC.rgb * iC.rgb; vLf = season(iB.w, iC.a, vC, vBk) * (1. - iD.z);
+      if (iD.x >= 1.) { pos = iA.xyz + vec3(q.x, q.y * iA.w, q.z); float hb = breakAt(iD, iA.w, iB.w); if (iD.x < 2. || pos.y - iA.y > hb) { float th = fallen(iD, iA.w), c = cos(th), s = sin(th); vec3 fd = vec3(cos(iD.w), 0., sin(iD.w)), r = pos - iA.xyz - vec3(0., hb, 0.); float a = dot(r, fd), n = dot(nrm, fd);
+        pos += fd * (a * c + r.y * s - a) + vec3(0., r.y * c - a * s - r.y, 0.); nrm = normalize(nrm + fd * (n * c + nrm.y * s - n) + vec3(0., nrm.y * c - n * s - nrm.y, 0.)); pos.y = max(pos.y, hAt(pos.xz) + .05 + .25 * aL.y * fract(aL.z * 7.3)); } }
       if (aL.y > .5 && aL.z > vLf * 1.3) pos = vec3(0., -1e5, 0.);`;
     this.mat = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, alphaToCoverage: true }), {
-      key: 'tree', vPars: 'attribute vec4 iA, iB, iC; attribute vec3 aL; varying vec2 vU, vA; varying vec3 vC, vBk; varying float vLf;' + SEASON, vPre: v,
-      fPars: `uniform sampler2D tLeaf, tNoise; varying vec2 vU, vA; varying vec3 vC, vBk; varying float vLf;\n${ALPHA}`,
+      key: 'tree', wet: '.35', snow: '.7', vPars: 'attribute vec4 iA, iB, iC, iD; attribute vec3 aL; varying vec2 vU, vA; varying vec3 vC, vBk; varying float vLf;' + BEND + SEASON, vPre: v,
+      fPars: `uniform sampler2D tLeaf; varying vec2 vU, vA; varying vec3 vC, vBk; varying float vLf;\n${ALPHA}`,
       fColor: `vec4 lf = texture2D(tLeaf, vU); float a = al(tLeaf, vU, lf.a), cut = mix(.26, .5, vA.y); a = clamp((a - cut) / max(fwidth(a), .001) + .5, 0., 1.); if (vA.y > .5 && vLf < .995) a *= clamp((vLf * 1.1 - .05 - lf.b) * 6. + .5, 0., 1.); if (a < .05) discard; diffuseColor.a = a;
         diffuseColor.rgb = mix(vBk, vC * 1.95, vA.y) * lf.r * vA.x; if (vA.y < .5) diffuseColor.rgb *= .45 + 1.1 * texture2D(tNoise, vec2((vW.x + vW.z) * 1.6, vW.y * .22)).g;`,
       fNormal: 'normal = normalize(vNormal);',
@@ -168,24 +179,27 @@ export class Forest {
     }, { tLeaf: { value: this.leaf } });
     for (const g0 of this.models) {
       const g = new THREE.InstancedBufferGeometry(); for (const k in g0.attributes) g.setAttribute(k, g0.attributes[k]); g.setIndex(g0.index);
-      for (const [k, s, T] of [['iA', 4, Float32Array], ['iB', 4, Float32Array], ['iC', 4, Uint8Array]]) g.setAttribute(k, new THREE.InstancedBufferAttribute(new T(CAP * s), s, T === Uint8Array).setUsage(THREE.DynamicDrawUsage));
+      for (const [k, s, T] of [['iA', 4, Float32Array], ['iB', 4, Float32Array], ['iC', 4, Uint8Array], ['iD', 4, Float32Array]]) g.setAttribute(k, new THREE.InstancedBufferAttribute(new T(CAP * s), s, T === Uint8Array).setUsage(THREE.DynamicDrawUsage));
       g.instanceCount = 0; const m = new THREE.Mesh(g, this.mat); m.frustumCulled = false; m.receiveShadow = true; m.visible = false; this.scene.add(m); this.nm.push(m);
     }
   }
   far() {
     const g = this.fg = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); g.setIndex([0, 1, 2, 0, 2, 3]); dummyNormals(g);
-    g.setAttribute('iA', new THREE.InstancedBufferAttribute(this.A, 4)); g.setAttribute('iB', new THREE.InstancedBufferAttribute(this.B, 4)); g.setAttribute('iC', new THREE.InstancedBufferAttribute(this.C, 4, true)); g.instanceCount = this.n;
+    g.setAttribute('iA', new THREE.InstancedBufferAttribute(this.A, 4)); g.setAttribute('iB', new THREE.InstancedBufferAttribute(this.B, 4)); g.setAttribute('iC', new THREE.InstancedBufferAttribute(this.C, 4, true)); g.setAttribute('iD', new THREE.InstancedBufferAttribute(this.D, 4).setUsage(THREE.DynamicDrawUsage)); g.instanceCount = this.n;
     const nM = this.models.length, vp = (sh) => /* glsl */`
       vec3 ctr = iA.xyz + vec3(0., iA.w * .5 * uGrow, 0.), Vd = ${sh ? 'uSun' : 'normalize(cameraPosition - ctr)'};
       bool gone = ${sh ? 'distance(ctr.xz, uSh.xy) > uSh.z' : 'distance(iA.xz, uNear.xy) < uNear.z'} || uGrow < .01;
       float e = asin(clamp(Vd.y, -1., 1.)), row = e < .366 ? 0. : e < .96 ? 1. : 2., el = row < .5 ? ${ELS[0]} : row < 1.5 ? ${ELS[1]} : ${ELS[2]};
       vec3 Rt = normalize(cross(vec3(0., 1., 0.), Vd) + vec3(1e-5, 0., 0.)), Up = cross(Vd, Rt); float fl = iB.w > .5 ? 1. : -1.;
       vec3 pos = gone ? vec3(0., -1e5, 0.) : ctr + uGrow * (Rt * position.x * iB.x * 1.14 + Up * position.y * (iA.w * cos(el) + 2. * iB.x * sin(el)) * .53);
-      vec3 nrm = Vd; vU = vec2((iB.z + .5 + position.x * fl * .49) / ${nM}., (row + .5 + position.y * .495) / 6.); vC = iC.rgb * iC.rgb; vLf = season(iB.w, iC.a, vC, vBk);`;
+      if (!gone) { float ty = position.y * .5 + .5; pos.xz += uWind.xy * bend(windAt(iA.xz), iA.w) * ty * ty * uGrow; }
+      if (!gone && iD.x >= 1.) { float th = fallen(iD, iA.w), hb = breakAt(iD, iA.w, iB.w), y = position.y * .5 + .5; vec3 T = vec3(cos(iD.w), 0., sin(iD.w)) * sin(th) + vec3(0., cos(th), 0.), bs = iA.xyz + vec3(0., hb, 0.); Rt = normalize(cross(T, ${sh ? 'uSun' : 'cameraPosition - bs'}) + vec3(1e-4, 0., 0.)); Up = T; Vd = cross(Rt, T); row = 0.;
+        pos = bs + T * y * (iA.w - hb) + Rt * position.x * iB.x * 1.14; pos.y = max(pos.y, hAt(pos.xz) + .15 + .05 * y); }
+      vec3 nrm = Vd; vU = vec2((iB.z + .5 + position.x * fl * .49) / ${nM}., (row + .5 + position.y * .495) / 6.); vC = iC.rgb * iC.rgb; vLf = season(iB.w, iC.a, vC, vBk) * (1. - iD.z);`;
     const ex = { tA: { value: this.aC.texture }, tB: { value: this.aN.texture }, uNear: this.uNear, uSh: this.uSh, uSun: U.uSun };
-    const vPars = 'attribute vec4 iA, iB, iC; uniform vec3 uNear, uSh; varying vec2 vU; varying vec3 vC, vBk, vR, vUp, vV; varying float vF, vLf;' + SEASON;
+    const vPars = 'attribute vec4 iA, iB, iC, iD; uniform vec3 uNear, uSh; varying vec2 vU; varying vec3 vC, vBk, vR, vUp, vV; varying float vF, vLf;' + BEND + SEASON;
     const mat = this.fmat = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, alphaToCoverage: true }), {
-      key: 'impostor', vPars, vPre: vp(false) + ' vR = Rt; vUp = Up; vV = Vd; vF = fl;',
+      key: 'impostor', wet: '.35', snow: '.7', vPars, vPre: vp(false) + ' vR = Rt; vUp = Up; vV = Vd; vF = fl;',
       fPars: `uniform sampler2D tA, tB; varying vec2 vU; varying vec3 vC, vBk, vR, vUp, vV; varying float vF, vLf;\n${ALPHA}`,
       // leafy picture over the bare one; falling leaves uncover the branches
       fColor: `vec4 lf = texture2D(tA, vU); vec2 vB = vU; float a = al(tA, vU, lf.a), t = 1.; lf.rgb /= max(lf.a, .25); lf = clamp(lf, 0., 1.);
@@ -211,8 +225,8 @@ export class Forest {
     if (R) for (let i = Math.floor((c.x - R) / cs); i <= Math.floor((c.x + R) / cs); i++) for (let j = Math.floor((c.z - R) / cs); j <= Math.floor((c.z + R) / cs); j++) for (const k of this.cells.get(i * 4096 + j) || []) { const d = Math.hypot(this.A[k * 4] - c.x, this.A[k * 4 + 2] - c.z); if (d < R) cand.push([d, k]); }
     if (cand.length > 1850) { cand.sort((a, b) => a[0] - b[0]); R = cand[1850][0]; cand.length = 1850; }
     const cnt = new Array(this.nm.length).fill(0);
-    for (const [, k] of cand) { const m = this.B[k * 4 + 2], a = this.nm[m].geometry.attributes, o = cnt[m]++; for (let q = 0; q < 4; q++) { a.iA.array[o * 4 + q] = this.A[k * 4 + q]; a.iB.array[o * 4 + q] = this.B[k * 4 + q]; a.iC.array[o * 4 + q] = this.C[k * 4 + q]; } }
-    this.nm.forEach((m, i) => { m.visible = cnt[i] > 0; m.geometry.instanceCount = cnt[i]; for (const k of ['iA', 'iB', 'iC']) { const a = m.geometry.attributes[k]; a.clearUpdateRanges(); a.addUpdateRange(0, cnt[i] * 4); a.needsUpdate = true; } });
+    for (const [, k] of cand) { const m = this.B[k * 4 + 2], a = this.nm[m].geometry.attributes, o = cnt[m]++; for (let q = 0; q < 4; q++) { a.iA.array[o * 4 + q] = this.A[k * 4 + q]; a.iB.array[o * 4 + q] = this.B[k * 4 + q]; a.iC.array[o * 4 + q] = this.C[k * 4 + q]; a.iD.array[o * 4 + q] = this.D[k * 4 + q]; } }
+    this.nm.forEach((m, i) => { m.visible = cnt[i] > 0; m.geometry.instanceCount = cnt[i]; for (const k of ['iA', 'iB', 'iC', 'iD']) { const a = m.geometry.attributes[k]; a.clearUpdateRanges(); a.addUpdateRange(0, cnt[i] * 4); a.needsUpdate = true; } });
     this.uNear.value.set(c.x, c.z, R);
   }
   /** Canopy cover map for shade and leaf litter below the trees. */
@@ -232,7 +246,7 @@ export class Grass {
     g.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); g.setAttribute('aT', new THREE.Float32BufferAttribute(t, 1)); dummyNormals(g);
     const o = new Float32Array(n * 4); for (let i = 0; i < n; i++) o.set([r() * L, r() * L, r(), r()], i * 4); g.setAttribute('iO', new THREE.InstancedBufferAttribute(o, 4)); g.instanceCount = n;
     this.mat = patch(new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), {
-      key: 'grass', vPars: 'attribute float aT; attribute vec4 iO; uniform sampler2D tC0, tMask, tCan, tN0, tNoise; uniform vec4 uLand; varying vec3 vC; varying float vT;',
+      key: 'grass', wet: '.4', snow: '.85', vPars: 'attribute float aT; attribute vec4 iO; uniform sampler2D tC0, tMask, tCan, tN0; uniform vec4 uLand; varying vec3 vC; varying float vT;',
       vPre: /* glsl */`
         vec2 c = cameraPosition.xz, w = iO.xy + floor((c - iO.xy) / ${L}. + .5) * ${L}.; vec2 uv0 = (w - uR0.xy) / uR0.zw;
         float d = distance(w, c), inn = inW(w, uR0, 4.); vec4 m = textureLod(tMask, uv0, 0.); vec2 nn = textureLod(tN0, uv0, 1.).rg;
@@ -240,7 +254,7 @@ export class Grass {
         float want = (.12 + .88 * veg) * step(m.r, .12) * step(m.b, .2) * inn * (1. - smoothstep(.25, .5, dot(nn, nn))) * (1. - .72 * can) * step(.004, m.g) * smoothstep(.12, .5, nz + veg * .4);
         float s = step(iO.z, want) * (1. - smoothstep(${L / 2 - 12}., ${L / 2 - 1}., d)) * (.7 + .6 * iO.w);
         float hh = mix(.2, .34, nz) * s, a = iO.w * 40.; vec3 q = position; q.xz = mat2(cos(a), sin(a), -sin(a), cos(a)) * q.xz * (1. + d * .06);
-        vec2 wind = vec2(sin(uTime * 1.7 + w.x * .23 + w.y * .11), cos(uTime * 1.3 + w.y * .2)) * .07 * aT;
+        vec2 wind = vec2(sin(uTime * 1.7 + w.x * .23 + w.y * .11), cos(uTime * 1.3 + w.y * .2)) * .07 * aT; { float gv = windAt(w); wind = wind * clamp(.5 + gv * .15, .5, 1.7) + uWind.xy * aT * min(.3, gv * gv * .0011); }
         vec3 pos = s > .05 ? vec3(w.x + q.x * s + wind.x * hh * 3., hAt(w + q.xz * s) + q.y * hh - .01, w.y + q.z * s + wind.y * hh * 3.) : vec3(0., -1e5, 0.);
         vec3 nrm = normalize(vec3(nn.x, 1., nn.y)); vec3 im = textureLod(tC0, uv0, 1.).rgb; float lm = dot(im, vec3(.3, .59, .11)); im = mix(im, (lm * 1.55 + .006) * vec3(1.06, 1.02, .76), (1. - smoothstep(.015, .11, lm)) * .75); lm = dot(im, vec3(.3, .59, .11));
         vC = mix(im, lm * vec3(.92, 1.12, .5), .18 + .22 * veg); vC = mix(vC, lm * vec3(1.34, 1.08, .62), uLand.y * .85) * (.8 + iO.w * .55); vT = aT;`,

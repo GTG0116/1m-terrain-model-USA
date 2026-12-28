@@ -39,10 +39,10 @@ export class Roads {
     const g = new THREE.BufferGeometry(), ib = new THREE.InterleavedBuffer(new Float32Array(V), S), a = (k, c, o) => g.setAttribute(k, new THREE.InterleavedBufferAttribute(ib, c, o)); a('position', 3, 0); a('aA', 4, 3); a('aB', 4, 7);
     const N = new Float32Array(n * 3); for (let i = 1; i < N.length; i += 3) N[i] = 1; g.setAttribute('normal', new THREE.BufferAttribute(N, 3)); g.setIndex(n > 65535 ? new THREE.Uint32BufferAttribute(I, 1) : new THREE.Uint16BufferAttribute(I, 1)); this.tris = I.length / 3;
     this.mat = patch(new THREE.MeshLambertMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide }), {
-      key: 'road', vPars: 'attribute vec4 aA, aB; varying vec4 vA, vB;',
+      key: 'road', gloss: '.75', vPars: 'attribute vec4 aA, aB; varying vec4 vA, vB;',
       // lifted more with distance, because far terrain is drawn coarser
       vPre: 'vec3 pos = position, nrm = normal; vA = aA; vB = aB; pos.y += .05 + distance(position, cameraPosition) * .0026;',
-      fPars: /* glsl */`uniform sampler2D tC0, tN0, tNoise; uniform vec4 uR0c; varying vec4 vA, vB;
+      fPars: /* glsl */`uniform sampler2D tC0, tN0; uniform vec4 uR0c; varying vec4 vA, vB;
         float cov(float d, float h, float w){ return clamp((h - abs(d)) / w + .5, 0., 1.) * min(1., 2. * h / w); }`,
       fColor: /* glsl */`
         vec2 p = vW.xz, uv = (p - uR0c.xy) / uR0c.zw; float code = floor(vA.w + .001), rank = floor(fract(vA.w + .001) * 10. + .5), u = vA.x, v = vA.y, hw = vA.z, dist = length(vW - cameraPosition); vec2 fw = max(fwidth(vA.xy), vec2(.002));
